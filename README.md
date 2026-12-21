@@ -62,25 +62,29 @@ pause_on_battery=1
 pause_on_fullscreen=1
 pause_on_covered=1
 
+; 只提供内容默认值；这里的 enabled 会被忽略
 [monitor:primary]
 video=media\wallpaper-900p.mp4
 fill=cover
 
 [monitor:2]
-enabled=0
 video=media\wallpaper-1080p.mp4
 fill=contain
 ```
 
-- 每个 `[monitor:*]` 就是一个显示器配置：
+- **是否启用只由物理显示器自己的 `[monitor:hw-<硬件ID>]` section 决定**；托盘菜单启用/停用某块屏时会自动写入该 section。
+- 没有 `hw-` section 的显示器一律视为陌生设备，**默认不启用**；换新屏、换扩展坞或休眠后拓扑变化都不会自动开始播放。
+- 下面的 section key 只提供 `video` / `fill` / 暂停策略的内容默认值，**不再处理 `enabled`**（写了也会被忽略）：
   - `primary`：主屏。
   - `1`、`2`、`3`…：`EnumDisplayMonitors` 顺序，具体编号看 `wallpaper.log` 的 `Monitor N:` 行。
   - `DISPLAY1`、`DISPLAY2`…：显示器设备名（也接受 `\\.\DISPLAY1`），比编号更稳定，推荐日常使用。
-  - `enabled=0`：暂时禁用该屏，不出现在桌面上。
-- 每个 section 可用独立 `video`、`fill`；`pause_on_battery` / `pause_on_fullscreen` / `pause_on_covered` 可覆盖 `[wallpaper]` 的全局默认值。`[wallpaper]` 里的 `video`/`monitor`/`fill` 只在完全没有 `[monitor:*]` section 时按旧版单屏模式生效。
-- 当前 `[monitor:2]` 默认禁用；你现在的副屏是竖屏，示例使用 `fill=contain` 和 1080p 素材。把它改成 `enabled=1` 即可同开。
-- 家里第三台显示器：复制一段 `[monitor:3]`（或 `[monitor:DISPLAY3]`）即可。配置里的显示器不存在时会被跳过并写日志。
-- 菜单会自动为每块屏写入 `[monitor:hw-<硬件ID>]` section；手工的 `primary`/数字/`DISPLAYn` section 仍可作为默认/兼容配置，但同一块屏上 `hw-` section 优先。
+- 启用隔离（唯一有效的启用开关）：
+  - `[monitor:hw-<硬件ID>]` 里的 `enabled=1` 启用、`enabled=0` 停用该物理屏。
+  - 手写 `primary`/数字/`DISPLAYn` section 的 `enabled` 不会启用任何显示器，避免主屏切换或编号变化带动陌生屏自动播放。
+- 每个 section 可用独立 `video`、`fill`；`pause_on_battery` / `pause_on_fullscreen` / `pause_on_covered` 可覆盖 `[wallpaper]` 的全局默认值。`[wallpaper]` 里的 `video`/`monitor`/`fill` 只在完全没有 `[monitor:*]` section 时作为旧版内容默认值生效，**同样不能启用显示器**。
+- 示例里的 `[monitor:2]` 只提供竖屏内容默认值；要同开需在托盘菜单里启用该屏，或手写它的 `[monitor:hw-...]` 并设 `enabled=1`。
+- 家里第三台显示器：可以加一段 `[monitor:3]`（或 `[monitor:DISPLAY3]`）提供内容默认值，再在托盘里启用它。配置里的显示器不存在时会被跳过并写日志。
+- 菜单会自动为每块屏写入 `[monitor:hw-<硬件ID>]` section；手工的 `primary`/数字/`DISPLAYn` section 仍可作为内容默认值，但同一块屏上 `hw-` section 优先，且只有 `hw-` section 能控制启用。
 - 想让壁纸在最大化窗口后面继续播放：把对应 section 的 `pause_on_covered=0`。
 - 想要更清晰：把对应 `video` 改成 `media\wallpaper-1080p.mp4`。在 2880×1800 屏幕上 1080p 更锐利，显存/带宽略高。
 - 重新加载：托盘“重新加载配置”会重新读取 INI 并重建所有显示器；托盘“编辑配置文件”会用系统默认关联打开 INI。
@@ -95,13 +99,13 @@ fill=contain
 
 这些操作会立即写入 `config.ini` 的 `[monitor:hw-<硬件ID>]` section 并热重载，不需要重启或手动编辑文件。
 
-如果所有显示器都被设为停用，程序会安静地留在托盘（不弹“无法启动视频壁纸”错误），壁纸不再显示，直到你在菜单里重新启用某块屏或修改配置后重新加载。
+如果所有显示器都被设为停用，程序会安静地留在托盘（不弹“无法启动视频壁纸”错误），壁纸不再显示，直到你在菜单里重新启用某块屏，或把对应 `[monitor:hw-...]` 的 `enabled` 改为 `1` 后重新加载。
 
 自动识别逻辑：
 
 - 每块显示器用 Windows 的显示器 DeviceID（硬件 ID，日志里显示为 `hw-...`）识别，而不是 `DISPLAY1`/`DISPLAY2` 编号。
 - 办公室和家里的外接屏各自配置一次后，下次插上会自动匹配对应配置；笔记本内屏也会被记为独立设备。
-- **未配置的新显示器**会使用 `[wallpaper]` 的默认视频（当前为 900p / cover / 启用），可在菜单里改视频、改 fill 或禁用。
+- **未配置的新显示器默认停用**，不会播放；它仍会显示默认内容（`[wallpaper]` 的默认视频 / cover）在菜单里，选中“启用此显示器”时才写入硬件 section 并开始播放。
 - 同一台显示器在两个地点使用时会沿用同一份配置；如果要“同一块屏在办公室和家里显示不同内容”，需要额外的按布局/地点切换功能，当前未实现。
 - 换接口、换扩展坞，或系统把两台同型号显示器识别为相同 DeviceID 时，可能被当成新设备或共用配置，需要重新设置一次。
 - 菜单覆盖启用/视频/填充三项；暂停策略和其他高级项仍在 INI 中，高级用户可用“编辑配置文件”。
@@ -365,7 +369,7 @@ Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory 
 | 菜单写硬件配置 | 通过 | 模拟菜单命令启停副屏、切换 cover/contain，写入 `[monitor:hw-...]` 并热重载；文件选择对话框可打开 |
 | 视频编码检测 | 通过 | `--probe-video`：H.264 Constrained Baseline / High（8-bit）兼容；HEVC Main10、H.264 High10 不兼容；菜单选择路径已接入提示 |
 | 按硬件 ID 自动匹配 | 通过 | 日志输出两块屏的 `hw-...` 键；硬件 section 优先级高于 legacy section |
-| 未配置显示器默认回退 | 通过 | 临时配置只保留主屏 section，副屏自动使用 900p 默认视频创建 scene |
+| 陌生显示器默认停用 | 通过 | 只有 `primary`/数字/设备名 section、没有 `hw-` section 的显示器不会创建 scene；日志记录“has no hardware profile; disabled by default” |
 | 办公室/家里跨地点自动应用 | 机制就绪，未实机 | 按 monitor DeviceID 记忆；未在两个地点实际插拔验证 |
 | 选择视频的实际选中 | 未自动化验证 | 文件选择对话框可打开；选中文件由用户操作 |
 | 每屏独立暂停 | 部分通过 | 两台都启用时，主屏被覆盖只出现 `Monitor 1 ... policy pause=1`，Monitor 2 未暂停（未单独等待其完整循环） |
@@ -480,7 +484,7 @@ python .\tools\make-icon.py
 10. **VFR 视频**：调度按媒体帧率（CFR）计算；可变帧率素材的帧时间戳没有被严格追踪，建议先转成 CFR。
 11. **开机启动路径**：设置保存在 `HKCU\...\Run`，移动 `dist` 后需要重新勾选/运行脚本；启动项指向旧路径时会失败。
 12. **性能数字依赖机器、素材和屏数**：本机是 Intel Arc 核显 + 2880×1800；其他分辨率/独显/CPU 会有差异。
-13. **按硬件 ID 记忆，不是按地点**：显示器身份来自 DeviceID；更换接口/扩展坞或系统把同型号屏识别成同一 ID 时，可能被当作新设备或共用配置。同一块屏在办公室和家里会沿用同一份设置；要“同屏不同地点不同内容”需要额外布局功能。未配置的屏默认用 `[wallpaper]` 的默认视频，可在菜单里修改或禁用。
+13. **按硬件 ID 记忆，不是按地点**：显示器身份来自 DeviceID；更换接口/扩展坞或系统把同型号屏识别成同一 ID 时，可能被当作新设备或共用配置。同一块屏在办公室和家里会沿用同一份设置；要“同屏不同地点不同内容”需要额外布局功能。未配置的屏默认停用，不会自动播放；在菜单里启用后才写入 `[monitor:hw-...]` 并显示默认视频。
 14. **菜单只覆盖常用项**：每屏的启用、选择视频、fill 在菜单里；暂停策略等高级项仍在 INI 中。
 15. **自动转码依赖 ffmpeg**：确认转换后程序才调用 ffmpeg，把视频转为 H.264 High、8-bit 4:2:0、CFR、无音轨的 MP4；输出为源文件同目录的 `<原文件名>-h264.mp4`（目录不可写时用程序目录的 `media\converted\`），不会修改原文件。需要本机有 ffmpeg（程序目录或 `PATH`）；没有 ffmpeg 或转换失败时不会应用该视频，当前壁纸保持不变。检测基于源视频流的 codec/profile；无法读取时也可以尝试转换。长视频转换期间主窗口不播放壁纸，进度窗口可以取消。
 

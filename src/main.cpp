@@ -215,6 +215,10 @@ int MonitorKeyPriority(const std::wstring& key) {
     return 50;
 }
 
+bool IsHardwareMonitorKey(const std::wstring& key) {
+    return _wcsnicmp(key.c_str(), L"hw-", 3) == 0;
+}
+
 std::wstring HashHardwareString(const std::wstring& value) {
     uint64_t hash = 1469598103934665603ULL;
     for (const wchar_t ch : value) {
@@ -277,7 +281,8 @@ void LoadConfig(const std::wstring& commandLineVideoOverride) {
     g_fallbackProfile.monitorKey = L"*";
     g_fallbackProfile.videoPath = g_defaultVideoPath;
     g_fallbackProfile.cover = g_defaultCover;
-    g_fallbackProfile.enabled = true;
+    // An unconfigured display is unknown hardware. Never turn it on by default.
+    g_fallbackProfile.enabled = false;
     g_fallbackProfile.priority = -1;
     g_fallbackProfile.pauseOnBattery = g_options.pauseOnBattery;
     g_fallbackProfile.pauseOnFullscreen = g_options.pauseOnFullscreen;
@@ -339,7 +344,10 @@ void LoadConfig(const std::wstring& commandLineVideoOverride) {
                 Logf(L"Config: ignored empty monitor section");
                 continue;
             }
+            // Only a hardware section may enable its monitor. Generic primary/index/device
+            // sections are content defaults; their "enabled" value is intentionally ignored.
             const bool enabled =
+                IsHardwareMonitorKey(key) &&
                 GetPrivateProfileIntW(section.c_str(), L"enabled", 1, iniPath.c_str()) != 0;
             ReadIniString(section, L"video", L"", value, _countof(value), iniPath);
             const std::wstring video = value;
@@ -368,6 +376,7 @@ void LoadConfig(const std::wstring& commandLineVideoOverride) {
 
         // Backwards compatible single-monitor configuration.
         if (!sawMonitorSection) {
+            // Legacy keys only supply content defaults; enablement still needs a hw section.
             g_profiles.push_back(makeProfile(
                 L"wallpaper",
                 legacyMonitor,
@@ -376,7 +385,7 @@ void LoadConfig(const std::wstring& commandLineVideoOverride) {
                 g_options.pauseOnBattery,
                 g_options.pauseOnFullscreen,
                 g_options.pauseOnCovered,
-                true,
+                false,
                 MonitorKeyPriority(legacyMonitor)));
         }
     }
@@ -492,14 +501,23 @@ bool MonitorStillMatches(const MonitorInstance& instance) {
     if (!CollectMonitors(monitors)) {
         return false;
     }
-    MonitorChoice current;
-    if (!FindMonitorByKey(instance.profile.monitorKey, monitors, current)) {
-        return false;
+    // Match the concrete monitor this instance was built on. Do not resolve the
+    // instance's profile key here: fallback instances have no real key, and even a
+    // primary/index key can resolve to a different display after a topology change.
+    for (const auto& current : monitors) {
+        if (current.index != instance.monitor.index) {
+            continue;
+        }
+        if (current.device != instance.monitor.device) {
+            continue;
+        }
+        if (!EqualsIgnoreCase(current.hardwareKey, instance.monitor.hardwareKey)) {
+            continue;
+        }
+        return EqualRect(&current.monitor, &instance.monitor.monitor) &&
+               EqualRect(&current.work, &instance.monitor.work);
     }
-    return current.index == instance.monitor.index &&
-           current.device == instance.monitor.device &&
-           EqualRect(&current.monitor, &instance.monitor.monitor) &&
-           EqualRect(&current.work, &instance.monitor.work);
+    return false;
 }
 
 void PumpMessages() {
@@ -743,6 +761,57 @@ const MonitorProfile* BestProfileForMonitor(
     return best;
 }
 
+// Enablement belongs to the physical monitor, so only [monitor:hw-...] sections
+// may turn a display on or off. primary/index/DISPLAYn sections are content
+// defaults and must never enable hardware that happens to match them.
+const MonitorProfile* HardwareProfileForMonitor(
+    const MonitorChoice& target,
+    const std::vector<MonitorChoice>& monitors) {
+    const MonitorProfile* best = nullptr;
+    for (const auto& profile : g_profiles) {
+        if (!IsHardwareMonitorKey(profile.monitorKey)) {
+            continue;
+        }
+        MonitorChoice resolved;
+        if (!FindMonitorByKey(profile.monitorKey, monitors, resolved)) {
+            continue;
+        }
+        if (resolved.index != target.index) {
+            continue;
+        }
+        if (!best || profile.priority > best->priority) {
+            best = &profile;
+        }
+    }
+    return best;
+}
+
+struct ResolvedMonitorProfile {
+    const MonitorProfile* content = nullptr;  // video / fill / pause source
+    const MonitorProfile* hardware = nullptr; // [monitor:hw-...] section, if any
+    bool enabled = false;
+};
+
+ResolvedMonitorProfile ResolveMonitorProfile(
+    const MonitorChoice& target,
+    const std::vector<MonitorChoice>& monitors) {
+    ResolvedMonitorProfile resolved;
+    resolved.content = BestProfileForMonitor(target, monitors);
+    if (!resolved.content) {
+        resolved.content = &g_fallbackProfile;
+    }
+    resolved.hardware = HardwareProfileForMonitor(target, monitors);
+    if (resolved.hardware) {
+        resolved.enabled = resolved.hardware->enabled;
+    } else {
+        // Only an explicit command-line override is allowed to display on hardware
+        // without a hw section. Everything else is unknown and stays off.
+        resolved.enabled =
+            resolved.content->sectionName == L"command-line" && resolved.content->enabled;
+    }
+    return resolved;
+}
+
 EffectiveSettings GetEffectiveSettings(
     const MonitorChoice& target,
     const std::vector<MonitorChoice>& monitors) {
@@ -750,20 +819,15 @@ EffectiveSettings GetEffectiveSettings(
     settings.pauseOnBattery = g_options.pauseOnBattery;
     settings.pauseOnFullscreen = g_options.pauseOnFullscreen;
     settings.pauseOnCovered = g_options.pauseOnCovered;
-    const MonitorProfile* profile = BestProfileForMonitor(target, monitors);
-    if (!profile) {
-        settings.enabled = true;
-        settings.videoPath = g_defaultVideoPath;
-        settings.cover = g_defaultCover;
-        return settings;
-    }
-    settings.hasProfile = true;
-    settings.enabled = profile->enabled;
-    settings.videoPath = profile->videoPath;
-    settings.cover = profile->cover;
-    settings.pauseOnBattery = profile->pauseOnBattery;
-    settings.pauseOnFullscreen = profile->pauseOnFullscreen;
-    settings.pauseOnCovered = profile->pauseOnCovered;
+    const ResolvedMonitorProfile resolved = ResolveMonitorProfile(target, monitors);
+    const MonitorProfile& content = *resolved.content;
+    settings.hasProfile = content.sectionName != L"default";
+    settings.enabled = resolved.enabled;
+    settings.videoPath = content.videoPath;
+    settings.cover = content.cover;
+    settings.pauseOnBattery = content.pauseOnBattery;
+    settings.pauseOnFullscreen = content.pauseOnFullscreen;
+    settings.pauseOnCovered = content.pauseOnCovered;
     return settings;
 }
 
@@ -1592,42 +1656,32 @@ SceneStatus CreateScenes(HINSTANCE instance) {
         const MonitorProfile* profile = nullptr;
     };
     std::vector<Candidate> candidates;
-    for (const auto& profile : g_profiles) {
-        MonitorChoice resolved;
-        if (!FindMonitorByKey(profile.monitorKey, monitors, resolved)) {
+    for (const auto& monitor : monitors) {
+        const ResolvedMonitorProfile resolved = ResolveMonitorProfile(monitor, monitors);
+        if (!resolved.enabled) {
+            if (!resolved.hardware) {
+                if (resolved.content != &g_fallbackProfile) {
+                    Logf(
+                        L"Scene: %s has no hardware profile; disabled by default "
+                        L"(enabled from profile %s is ignored)",
+                        MonitorLabel(monitor).c_str(),
+                        resolved.content->sectionName.c_str());
+                } else {
+                    Logf(L"Scene: %s has no hardware profile; disabled by default",
+                         MonitorLabel(monitor).c_str());
+                }
+            } else {
+                Logf(
+                    L"Scene: %s disabled by profile %s",
+                    MonitorLabel(monitor).c_str(),
+                    resolved.hardware->sectionName.c_str());
+            }
             continue;
         }
-        const auto existing = std::find_if(
-            candidates.begin(), candidates.end(), [&](const Candidate& candidate) {
-                return candidate.monitor.index == resolved.index;
-            });
-        if (existing == candidates.end()) {
-            candidates.push_back(Candidate{resolved, &profile});
-        } else if (profile.priority > existing->profile->priority) {
-            existing->profile = &profile;
-        }
+        candidates.push_back(Candidate{monitor, resolved.content});
     }
 
-    for (const auto& monitor : monitors) {
-        const auto existing = std::find_if(
-            candidates.begin(), candidates.end(), [&](const Candidate& candidate) {
-                return candidate.monitor.index == monitor.index;
-            });
-        if (existing == candidates.end()) {
-            Logf(L"Scene: %s has no configured profile; using default video",
-                 MonitorLabel(monitor).c_str());
-            candidates.push_back(Candidate{monitor, &g_fallbackProfile});
-        }
-    }
-
-    bool anyEnabled = false;
-    for (const auto& candidate : candidates) {
-        if (candidate.profile->enabled) {
-            anyEnabled = true;
-            break;
-        }
-    }
-    if (!anyEnabled) {
+    if (candidates.empty()) {
         // Every display was disabled on purpose (tray menu or config). This is a valid
         // idle state, not a startup failure: show nothing and wait for the next config change.
         Logf(L"Scene: no display has wallpaper enabled; idling in tray");
@@ -1637,11 +1691,6 @@ SceneStatus CreateScenes(HINSTANCE instance) {
     for (const auto& candidate : candidates) {
         const MonitorProfile& profile = *candidate.profile;
         const MonitorChoice& monitor = candidate.monitor;
-        if (!profile.enabled) {
-            Logf(L"Scene: %s disabled by profile %s",
-                 MonitorLabel(monitor).c_str(), profile.sectionName.c_str());
-            continue;
-        }
         if (profile.videoPath.empty()) {
             Logf(L"Scene: profile %s has no video path", profile.sectionName.c_str());
             g_lastSceneError = L"显示器配置没有视频文件: " + profile.sectionName;
