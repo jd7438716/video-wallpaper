@@ -33,6 +33,7 @@ add_executable(VideoWallpaper WIN32
     src/main.cpp
     src/common.cpp
     src/desktop_layer.cpp
+    src/video_convert.cpp
     src/video_pipeline.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/app.rc"
 )
@@ -53,6 +54,7 @@ target_link_libraries(VideoWallpaper PRIVATE
     mfuuid
     mfreadwrite
     ole32
+    shcore
     shell32
     user32
     gdi32

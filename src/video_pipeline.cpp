@@ -40,6 +40,7 @@ bool VideoPipeline::Initialize(
     bool cover) {
     Logf(L"Initialize: begin hwnd=%p display=%dx%d", hwnd, outWidth, outHeight);
     Shutdown();
+    m_lastError.clear();
     Logf(L"Initialize: shutdown-before-start done");
     m_displayWidth = outWidth;
     m_displayHeight = outHeight;
@@ -150,7 +151,6 @@ void VideoPipeline::Shutdown() {
     m_hwDecoderAware = false;
     m_formatChanged = false;
     m_clearBlack = false;
-    m_lastError.clear();
     m_srcRect = {};
     m_dstRect = {};
     m_outRect = {};
@@ -363,7 +363,7 @@ bool VideoPipeline::CreateReader(const std::wstring& path) {
     hr = m_reader->SetCurrentMediaType(
         static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, outputType.Get());
     if (FAILED(hr)) {
-        SetError(L"SetCurrentMediaType(NV12) failed", hr);
+        SetError(L"无法用系统解码器解码该视频（可能缺少对应的解码器扩展）", hr);
         return false;
     }
 

@@ -89,11 +89,13 @@ fill=contain
 
 右键托盘 → **显示器设置** → 选择 `编号: 分辨率 · 设备名`：
 
-- **启用**：勾选/取消该显示器；
+- **启用此显示器 / 停用此显示器**：切换该屏是否显示视频壁纸（文字随当前状态变化，避免点“启用”反而把已启用的屏关掉）；
 - **选择视频...**：打开文件选择对话框，选中后自动启用该屏；
 - **裁切填满 (cover)** / **保留黑边 (contain)**：该屏的填充方式。
 
 这些操作会立即写入 `config.ini` 的 `[monitor:hw-<硬件ID>]` section 并热重载，不需要重启或手动编辑文件。
+
+如果所有显示器都被设为停用，程序会安静地留在托盘（不弹“无法启动视频壁纸”错误），壁纸不再显示，直到你在菜单里重新启用某块屏或修改配置后重新加载。
 
 自动识别逻辑：
 
@@ -118,16 +120,26 @@ fill=contain
 
 - H.264 Base/Main/High（8-bit 4:2:0）直接接受；
 - H.264 High 10 / 4:2:2 / 4:4:4，以及 HEVC、AV1、VP9 等非 H.264 编码，会弹出兼容性提示；
-- 提示默认按钮是“否/取消”，可以手动选择“是”仍然使用；程序**不会自动转码**；
-- 无法读取、没有视频流或文件损坏时，也会弹出错误提示。
+- 提示默认按钮是“是/转换”：确认后程序会自动调用 ffmpeg 转成 H.264 High、8-bit 4:2:0、CFR、无音轨的 MP4，再应用转换结果；选择“否”则取消，当前壁纸不变；
+- 自动转换的输出写在源文件同目录的 `<原文件名>-h264.mp4`（目录不可写时写到程序目录的 `media\converted\`），**不会修改原文件**；同源文件已存在且更新的兼容输出会被直接复用；
+- 自动转换需要 ffmpeg：把 `ffmpeg.exe` 放到程序目录（或程序目录的 `tools\`、`bin\`）或加入 `PATH`；未找到 ffmpeg 时只提示，不会应用不兼容的视频；
+- 无法读取、没有视频流或文件损坏时，也会弹出提示，可以尝试用 ffmpeg 转换。
 
-提示里会显示编码、H.264 profile、分辨率和帧率。可以先运行 `tools\prepare-media.ps1` 转成兼容文件，再重新选择。单独检查某个文件可以用：
+提示里会显示编码、H.264 profile、分辨率和帧率。也可以不用自动转换，先手动运行 `tools\prepare-media.ps1` 转成兼容文件再选择。单独检查某个文件可以用：
 
 ```powershell
 dist\VideoWallpaper.exe --probe-video "C:\path\to\video.mp4"
 ```
 
 结果会写入 `dist\wallpaper.log`，不会打开界面或修改配置。
+
+也可以用与弹窗相同的转换逻辑单独转换（会显示进度窗口，不会修改配置）：
+
+```powershell
+dist\VideoWallpaper.exe --convert-video "C:\path\to\video.mp4"
+```
+
+输出路径和结果写入 `dist\wallpaper.log`。同样需要 ffmpeg 在程序目录或 `PATH` 中。
 
 运行时推荐的背景视频：
 
@@ -377,7 +389,7 @@ Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory 
 - Visual Studio（MSVC C++ 工具链；安装“使用 C++ 的桌面开发”）
 - CMake（3.20+）
 - Ninja（VS 自带或单独安装；没有 Ninja 时脚本回退到 NMake Makefiles）
-- FFmpeg（仅重新生成媒体时需要；运行时不需要）
+- FFmpeg（构建时生成/转换媒体时需要；运行时仅在自动转换不兼容视频或使用 `--convert-video` 时需要）
 
 构建并同步到 `dist`：
 
@@ -470,7 +482,7 @@ python .\tools\make-icon.py
 12. **性能数字依赖机器、素材和屏数**：本机是 Intel Arc 核显 + 2880×1800；其他分辨率/独显/CPU 会有差异。
 13. **按硬件 ID 记忆，不是按地点**：显示器身份来自 DeviceID；更换接口/扩展坞或系统把同型号屏识别成同一 ID 时，可能被当作新设备或共用配置。同一块屏在办公室和家里会沿用同一份设置；要“同屏不同地点不同内容”需要额外布局功能。未配置的屏默认用 `[wallpaper]` 的默认视频，可在菜单里修改或禁用。
 14. **菜单只覆盖常用项**：每屏的启用、选择视频、fill 在菜单里；暂停策略等高级项仍在 INI 中。
-15. **不自动转码**：选择非 H.264 8-bit 文件时只弹出兼容性提示，默认取消；不会擅自转码或替换原文件。需要用户运行 `prepare-media.ps1`。检测基于源视频流的 codec/profile；无法读取时也允许用户选择仍然使用。
+15. **自动转码依赖 ffmpeg**：确认转换后程序才调用 ffmpeg，把视频转为 H.264 High、8-bit 4:2:0、CFR、无音轨的 MP4；输出为源文件同目录的 `<原文件名>-h264.mp4`（目录不可写时用程序目录的 `media\converted\`），不会修改原文件。需要本机有 ffmpeg（程序目录或 `PATH`）；没有 ffmpeg 或转换失败时不会应用该视频，当前壁纸保持不变。检测基于源视频流的 codec/profile；无法读取时也可以尝试转换。长视频转换期间主窗口不播放壁纸，进度窗口可以取消。
 
 ## 9. 文件清单
 
@@ -487,6 +499,7 @@ video-wallpaper/
 ├─ src/
 │  ├─ main.cpp                  窗口、托盘、热键、策略、主循环
 │  ├─ desktop_layer.h/.cpp      raised/classic 桌面层探测与挂载
+│  ├─ video_convert.h/.cpp      ffmpeg 自动转换 + 进度窗口
 │  ├─ video_pipeline.h/.cpp     MF Source Reader + D3D11 VideoProcessor + DComp
 │  ├─ common.h/.cpp             日志、路径、HRESULT 文本
 │  ├─ app.rc.in                 资源模板（图标 + 版本信息）

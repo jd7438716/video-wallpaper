@@ -1,5 +1,6 @@
 #include "common.h"
 #include "desktop_layer.h"
+#include "video_convert.h"
 #include "video_pipeline.h"
 #include "version.h"
 
@@ -46,6 +47,12 @@ const GUID kConsoleDisplayStateGuid = {
     0x704a,
     0x47a0,
     {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
+
+enum class SceneStatus {
+    Active, // at least one monitor scene is displaying the video
+    Idle,   // every display is disabled by configuration; stay in the tray
+    Failed, // enabled displays exist but no scene could be created
+};
 
 struct GlobalOptions {
     bool pauseOnBattery = true;
@@ -118,6 +125,18 @@ ULONGLONG g_lastLayerCheck = 0;
 ULONGLONG g_lastReinitAttempt = 0;
 int g_reinitFailures = 0;
 bool g_messageBoxShown = false;
+bool g_convertingVideo = false;
+bool g_sceneIdle = false;
+
+struct ScopedFlag {
+    explicit ScopedFlag(bool& flag) : flag_(flag) { flag_ = true; }
+    ~ScopedFlag() { flag_ = false; }
+    ScopedFlag(const ScopedFlag&) = delete;
+    ScopedFlag& operator=(const ScopedFlag&) = delete;
+
+private:
+    bool& flag_;
+};
 
 std::wstring ToLower(std::wstring value) {
     std::transform(value.begin(), value.end(), value.begin(), [](wchar_t ch) {
@@ -904,34 +923,22 @@ VideoProbeResult ProbeVideoFile(const std::wstring& path) {
     return result;
 }
 
-bool ConfirmVideoUse(const std::wstring& path, const VideoProbeResult& probe) {
-    std::wstring message;
+std::wstring BuildVideoIssueMessage(const std::wstring& path, const VideoProbeResult& probe) {
     if (!probe.readable) {
-        message = L"无法读取视频信息：";
-        if (!probe.error.empty()) {
-            message += probe.error;
-        } else {
-            message += L"未知错误";
-        }
+        std::wstring message = L"无法读取视频信息：";
+        message += probe.error.empty() ? L"未知错误" : probe.error;
         if (FAILED(probe.hr)) {
             message += L"\n" + HrToString(probe.hr);
         }
-        message +=
-            L"\n\n文件可能不是视频、已损坏，或缺少对应解码器。"
-            L"\n\n仍然使用这个文件？";
-        return MessageBoxW(
-                   g_controller,
-                   message.c_str(),
-                   L"视频兼容性提示",
-                   MB_ICONERROR | MB_YESNO | MB_DEFBUTTON2) == IDYES;
+        message += L"\n\n文件可能不是视频、已损坏，或缺少对应解码器。";
+        return message;
     }
 
     std::wstring codec = VideoCodecName(probe.subtype);
     if (probe.h264) {
         codec += L" " + H264ProfileName(probe.profile);
     }
-
-    message = L"文件：" + std::filesystem::path(path).filename().wstring() + L"\n";
+    std::wstring message = L"文件：" + std::filesystem::path(path).filename().wstring() + L"\n";
     message += L"编码：" + codec;
     if (probe.width > 0 && probe.height > 0) {
         message += L"，" + std::to_wstring(probe.width) + L"×" +
@@ -949,18 +956,63 @@ bool ConfirmVideoUse(const std::wstring& path, const VideoProbeResult& probe) {
     } else {
         message +=
             L"这不是 H.264。能否播放取决于系统解码器和扩展（HEVC/AV1 等），"
-            L"\n可能需要软件解码，或者根本无法播放。";
+            L"\n可能无法播放。";
+    }
+    message += L"\n\n推荐：H.264 High，8-bit 4:2:0（yuv420p），CFR，无音轨。";
+    return message;
+}
+
+bool ConfirmVideoConvert(const std::wstring& path, const VideoProbeResult& probe) {
+    std::wstring message = BuildVideoIssueMessage(path, probe);
+    if (!probe.readable) {
+        message +=
+            L"\n\n可以尝试用 ffmpeg 重新解码并转换为兼容格式；"
+            L"\n如果文件不是视频或已损坏，转换会失败。";
+    } else {
+        message += L"\n\n将用本机 ffmpeg 自动转换为兼容格式（H.264），可能需要一点时间。";
     }
     message +=
-        L"\n\n推荐：H.264 High，8-bit 4:2:0（yuv420p），CFR，无音轨。"
-        L"\n建议先用 tools\\prepare-media.ps1 转成兼容文件后再选择。"
-        L"\n\n仍然使用这个文件？";
+        L"\n\n是否自动转换后使用？"
+        L"\n  是(Y)：转换并应用（原文件不会被修改）"
+        L"\n  否(N)：取消，不更改当前壁纸";
 
     return MessageBoxW(
                g_controller,
                message.c_str(),
                L"视频兼容性提示",
-               MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES;
+               MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON1) == IDYES;
+}
+
+void ShowFfmpegMissing(const std::wstring& path, const VideoProbeResult& probe) {
+    std::wstring message = BuildVideoIssueMessage(path, probe);
+    message +=
+        L"\n\n未检测到 ffmpeg，无法自动转换。"
+        L"\n请安装 ffmpeg 并加入 PATH（或把 ffmpeg.exe 放到程序目录），"
+        L"\n也可以先运行 tools\\prepare-media.ps1 转换后再选择。"
+        L"\n当前壁纸保持不变。";
+    MessageBoxW(g_controller, message.c_str(), L"视频兼容性提示", MB_ICONERROR | MB_OK);
+}
+
+void ShowConversionFailure(const std::wstring& error) {
+    std::wstring message = L"自动转换失败，未更改当前壁纸。";
+    if (!error.empty()) {
+        message += L"\n\n";
+        message += error;
+    }
+    message += L"\n\n也可以手动运行 tools\\prepare-media.ps1 转换后再选择。\n详情见 wallpaper.log。";
+    MessageBoxW(g_controller, message.c_str(), kWindowTitle, MB_ICONERROR | MB_OK);
+}
+
+VideoConversionRequest MakeConversionRequest(
+    const std::wstring& path,
+    const VideoProbeResult& probe) {
+    VideoConversionRequest request;
+    request.sourcePath = path;
+    request.width = probe.width;
+    request.height = probe.height;
+    request.fpsNum = probe.fpsNum;
+    request.fpsDen = probe.fpsDen;
+    return request;
 }
 
 void SaveHardwareSettings(const MonitorChoice& monitor, const EffectiveSettings& settings) {
@@ -1037,15 +1089,53 @@ bool HandleMonitorMenuCommand(UINT id) {
         }
         break;
     case Action::Video: {
-        const std::wstring videoPath = PickVideoFile();
+        std::wstring videoPath = PickVideoFile();
         if (videoPath.empty()) {
             return true;
         }
         const VideoProbeResult probe = ProbeVideoFile(videoPath);
-        if (!probe.compatible && !ConfirmVideoUse(videoPath, probe)) {
-            Logf(L"Settings: user cancelled incompatible video: %s",
-                 videoPath.c_str());
-            return true;
+        if (!probe.compatible) {
+            if (FindFfmpeg().empty()) {
+                Logf(L"Settings: incompatible video and ffmpeg not found: %s",
+                     videoPath.c_str());
+                ShowFfmpegMissing(videoPath, probe);
+                return true;
+            }
+            if (!ConfirmVideoConvert(videoPath, probe)) {
+                Logf(L"Settings: user cancelled incompatible video: %s",
+                     videoPath.c_str());
+                return true;
+            }
+
+            std::wstring convertedPath;
+            std::wstring convertError;
+            ScopedFlag converting(g_convertingVideo);
+            const VideoConversionResult result = ConvertVideoToCompatible(
+                MakeConversionRequest(videoPath, probe),
+                [](const std::wstring& path) { return ProbeVideoFile(path).compatible; },
+                convertedPath,
+                convertError);
+            if (result == VideoConversionResult::Cancelled) {
+                Logf(L"Settings: user cancelled video conversion: %s",
+                     videoPath.c_str());
+                return true;
+            }
+            if (result != VideoConversionResult::Success) {
+                Logf(L"Settings: video conversion failed for %s: %s",
+                     videoPath.c_str(),
+                     convertError.c_str());
+                ShowConversionFailure(convertError);
+                return true;
+            }
+            const VideoProbeResult convertedProbe = ProbeVideoFile(convertedPath);
+            if (!convertedProbe.compatible) {
+                Logf(L"Settings: converted video is still incompatible: %s",
+                     convertedPath.c_str());
+                ShowConversionFailure(L"转换后的文件仍不是兼容的 H.264 8-bit 4:2:0 视频。");
+                return true;
+            }
+            Logf(L"Settings: using converted video: %s", convertedPath.c_str());
+            videoPath = convertedPath;
         }
         settings.videoPath = videoPath;
         settings.enabled = true;
@@ -1111,9 +1201,9 @@ void ShowTrayMenu() {
                 AppendMenuW(submenu, MF_STRING | MF_GRAYED, 0, info.c_str());
                 AppendMenuW(
                     submenu,
-                    MF_STRING | (settings.enabled ? MF_CHECKED : 0),
+                    MF_STRING,
                     kMonMenuEnableBase + monitor.index,
-                    L"启用");
+                    settings.enabled ? L"停用此显示器" : L"启用此显示器");
                 AppendMenuW(
                     submenu,
                     MF_STRING,
@@ -1296,6 +1386,12 @@ LRESULT CALLBACK RenderWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lP
 }
 
 LRESULT CALLBACK ControllerWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    // The progress dialog pumps messages while ffmpeg runs. Ignore new tray commands so a
+    // second selection cannot start while the first conversion is still in progress.
+    if (g_convertingVideo &&
+        (message == kMsgTray || message == WM_COMMAND || message == WM_HOTKEY)) {
+        return 0;
+    }
     switch (message) {
     case kMsgTray:
         if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) {
@@ -1457,7 +1553,7 @@ void DestroyScenes() {
     g_layer = DesktopLayer{};
 }
 
-bool CreateScenes(HINSTANCE instance) {
+SceneStatus CreateScenes(HINSTANCE instance) {
     DestroyScenes();
     g_lastSceneError.clear();
 
@@ -1466,14 +1562,14 @@ bool CreateScenes(HINSTANCE instance) {
         g_lastSceneError = L"桌面层级不可用";
         Logf(L"Scene: desktop layer unavailable (progman=%p worker=%p defview=%p)",
              g_layer.progman, g_layer.workerW, g_layer.defView);
-        return false;
+        return SceneStatus::Failed;
     }
 
     std::vector<MonitorChoice> monitors;
     if (!CollectMonitors(monitors)) {
         g_lastSceneError = L"无法枚举显示器";
         Logf(L"Scene: no monitors found");
-        return false;
+        return SceneStatus::Failed;
     }
     for (const auto& monitor : monitors) {
         Logf(
@@ -1526,6 +1622,20 @@ bool CreateScenes(HINSTANCE instance) {
         }
     }
 
+    bool anyEnabled = false;
+    for (const auto& candidate : candidates) {
+        if (candidate.profile->enabled) {
+            anyEnabled = true;
+            break;
+        }
+    }
+    if (!anyEnabled) {
+        // Every display was disabled on purpose (tray menu or config). This is a valid
+        // idle state, not a startup failure: show nothing and wait for the next config change.
+        Logf(L"Scene: no display has wallpaper enabled; idling in tray");
+        return SceneStatus::Idle;
+    }
+
     for (const auto& candidate : candidates) {
         const MonitorProfile& profile = *candidate.profile;
         const MonitorChoice& monitor = candidate.monitor;
@@ -1550,6 +1660,7 @@ bool CreateScenes(HINSTANCE instance) {
         const int height = monitor.monitor.bottom - monitor.monitor.top;
         if (width <= 0 || height <= 0) {
             Logf(L"Scene: monitor %d has invalid rectangle", monitor.index);
+            g_lastSceneError = L"显示器尺寸无效";
             continue;
         }
 
@@ -1587,9 +1698,14 @@ bool CreateScenes(HINSTANCE instance) {
         monitorInstance->pipeline = std::make_unique<VideoPipeline>();
         if (!monitorInstance->pipeline->Initialize(
                 monitorInstance->render, width, height, profile.videoPath, profile.cover)) {
+            const std::wstring pipelineError = monitorInstance->pipeline->LastError();
             Logf(L"Scene: pipeline initialization failed for %s: %s",
-                 MonitorLabel(monitor).c_str(), monitorInstance->pipeline->LastError().c_str());
-            g_lastSceneError = monitorInstance->pipeline->LastError();
+                 MonitorLabel(monitor).c_str(), pipelineError.c_str());
+            g_lastSceneError = L"无法解码视频 " +
+                               std::filesystem::path(profile.videoPath).filename().wstring();
+            if (!pipelineError.empty()) {
+                g_lastSceneError += L"：" + pipelineError;
+            }
             if (IsWindow(monitorInstance->render)) {
                 DestroyWindow(monitorInstance->render);
             }
@@ -1611,16 +1727,16 @@ bool CreateScenes(HINSTANCE instance) {
 
     if (g_instances.empty()) {
         if (g_lastSceneError.empty()) {
-            g_lastSceneError = L"没有可用的显示器配置";
+            g_lastSceneError = L"没有成功创建任何显示器画面（视频可能无法解码，详情见日志）";
         }
         Logf(L"Scene: no monitor scenes were created");
-        return false;
+        return SceneStatus::Failed;
     }
 
     g_reinitFailures = 0;
     g_messageBoxShown = false;
     Logf(L"Scene: %zu monitor scene(s) created", g_instances.size());
-    return true;
+    return SceneStatus::Active;
 }
 
 bool SceneStillValid() {
@@ -1667,11 +1783,23 @@ void RecreateScenes(HINSTANCE instance, bool fatalOnFailure, bool force = false)
     }
     g_lastReinitAttempt = now;
 
-    if (CreateScenes(instance)) {
+    const SceneStatus status = CreateScenes(instance);
+    if (status == SceneStatus::Active) {
+        g_sceneIdle = false;
+        g_lastEnvCheck = 0;
+        return;
+    }
+    if (status == SceneStatus::Idle) {
+        // User disabled every display. Keep the tray icon alive quietly instead of showing
+        // "无法启动视频壁纸" and retrying the scene setup every 1.5 seconds.
+        g_sceneIdle = true;
+        g_reinitFailures = 0;
+        g_messageBoxShown = false;
         g_lastEnvCheck = 0;
         return;
     }
 
+    g_sceneIdle = false;
     ++g_reinitFailures;
     Logf(L"Scene recreation failed (attempt %d)", g_reinitFailures);
     if (fatalOnFailure || (!g_messageBoxShown && g_reinitFailures >= 3)) {
@@ -1753,45 +1881,84 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     // Per-monitor physical coordinates for the wallpaper windows and cover checks.
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-    // Diagnostic-only path: inspect a candidate file without opening the UI.
+    // Diagnostic-only paths: inspect or convert a candidate file without opening the UI.
     {
-        int probeArgc = 0;
+        int diagArgc = 0;
         std::wstring probePath;
-        if (LPWSTR* probeArgv = CommandLineToArgvW(GetCommandLineW(), &probeArgc)) {
-            if (probeArgc >= 3 && EqualsIgnoreCase(probeArgv[1], L"--probe-video")) {
-                probePath = probeArgv[2];
+        std::wstring convertPath;
+        if (LPWSTR* diagArgv = CommandLineToArgvW(GetCommandLineW(), &diagArgc)) {
+            if (diagArgc >= 3) {
+                if (EqualsIgnoreCase(diagArgv[1], L"--probe-video")) {
+                    probePath = diagArgv[2];
+                } else if (EqualsIgnoreCase(diagArgv[1], L"--convert-video")) {
+                    convertPath = diagArgv[2];
+                }
             }
-            LocalFree(probeArgv);
+            LocalFree(diagArgv);
         }
-        if (!probePath.empty()) {
+        if (!probePath.empty() || !convertPath.empty()) {
             LogInit();
-            const HRESULT probeCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-            if (FAILED(probeCom)) {
-                Logf(L"Probe CLI: CoInitializeEx failed");
+            const HRESULT diagCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            if (FAILED(diagCom)) {
+                Logf(L"Diagnostic CLI: CoInitializeEx failed");
                 return 1;
             }
-            const HRESULT probeMf = MFStartup(MF_VERSION, MFSTARTUP_FULL);
-            if (FAILED(probeMf)) {
-                Logf(L"Probe CLI: MFStartup failed");
+            const HRESULT diagMf = MFStartup(MF_VERSION, MFSTARTUP_FULL);
+            if (FAILED(diagMf)) {
+                Logf(L"Diagnostic CLI: MFStartup failed");
                 CoUninitialize();
                 return 1;
             }
-            const VideoProbeResult probe = ProbeVideoFile(probePath);
-            Logf(
-                L"Probe CLI result: path=%s readable=%d h264=%d compatible=%d codec=%s profile=%u size=%ux%u fps=%u/%u",
-                probePath.c_str(),
-                probe.readable ? 1 : 0,
-                probe.h264 ? 1 : 0,
-                probe.compatible ? 1 : 0,
-                VideoCodecName(probe.subtype).c_str(),
-                probe.profile,
-                probe.width,
-                probe.height,
-                probe.fpsNum,
-                probe.fpsDen);
+            int exitCode = 0;
+            if (!probePath.empty()) {
+                const VideoProbeResult probe = ProbeVideoFile(probePath);
+                Logf(
+                    L"Probe CLI result: path=%s readable=%d h264=%d compatible=%d codec=%s profile=%u size=%ux%u fps=%u/%u",
+                    probePath.c_str(),
+                    probe.readable ? 1 : 0,
+                    probe.h264 ? 1 : 0,
+                    probe.compatible ? 1 : 0,
+                    VideoCodecName(probe.subtype).c_str(),
+                    probe.profile,
+                    probe.width,
+                    probe.height,
+                    probe.fpsNum,
+                    probe.fpsDen);
+            } else {
+                const VideoProbeResult probe = ProbeVideoFile(convertPath);
+                std::wstring outputPath;
+                std::wstring error;
+                const VideoConversionResult result = ConvertVideoToCompatible(
+                    MakeConversionRequest(convertPath, probe),
+                    [](const std::wstring& path) { return ProbeVideoFile(path).compatible; },
+                    outputPath,
+                    error);
+                if (result == VideoConversionResult::Success) {
+                    const VideoProbeResult converted = ProbeVideoFile(outputPath);
+                    Logf(
+                        L"Convert CLI result: source=%s output=%s compatible=%d codec=%s profile=%u size=%ux%u fps=%u/%u",
+                        convertPath.c_str(),
+                        outputPath.c_str(),
+                        converted.compatible ? 1 : 0,
+                        VideoCodecName(converted.subtype).c_str(),
+                        converted.profile,
+                        converted.width,
+                        converted.height,
+                        converted.fpsNum,
+                        converted.fpsDen);
+                    exitCode = converted.compatible ? 0 : 1;
+                } else {
+                    Logf(
+                        L"Convert CLI failed: source=%s cancelled=%d error=%s",
+                        convertPath.c_str(),
+                        result == VideoConversionResult::Cancelled ? 1 : 0,
+                        error.c_str());
+                    exitCode = 1;
+                }
+            }
             MFShutdown();
             CoUninitialize();
-            return 0;
+            return exitCode;
         }
     }
 
@@ -1859,13 +2026,15 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         return 1;
     }
 
-    if (!CreateScenes(instance)) {
+    const SceneStatus startupStatus = CreateScenes(instance);
+    if (startupStatus == SceneStatus::Failed) {
         RecreateScenes(instance, true, true);
         ShutdownApp();
         CoUninitialize();
         CloseHandle(singleInstance);
         return 1;
     }
+    g_sceneIdle = startupStatus == SceneStatus::Idle;
 
     while (!g_quit) {
         PumpMessages();
@@ -1890,6 +2059,18 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             continue;
         }
 
+        if (g_sceneIdle) {
+            // Nothing to display; keep pumping messages so the tray stays responsive.
+            WaitForMessages(200);
+            continue;
+        }
+
+        if (g_instances.empty()) {
+            RecreateScenes(instance, false);
+            WaitForMessages(100);
+            continue;
+        }
+
         if (nowTick - g_lastLayerCheck >= kLayerCheckIntervalMs) {
             g_lastLayerCheck = nowTick;
             if (!SceneStillValid()) {
@@ -1903,12 +2084,6 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                     ReassertLayerZOrder(instancePtr->render, g_layer);
                 }
             }
-        }
-
-        if (g_instances.empty()) {
-            RecreateScenes(instance, false);
-            WaitForMessages(100);
-            continue;
         }
 
         LARGE_INTEGER nowQpc{};
