@@ -1,8 +1,13 @@
 # Windows 11 视频动态壁纸（自研最小宿主）
 
+[![Build](https://github.com/jd7438716/video-wallpaper/actions/workflows/build.yml/badge.svg)](https://github.com/jd7438716/video-wallpaper/actions/workflows/build.yml)
+[![Release](https://github.com/jd7438716/video-wallpaper/actions/workflows/release.yml/badge.svg)](https://github.com/jd7438716/video-wallpaper/actions/workflows/release.yml)
+
+> 当前版本：**1.0.0** · [下载发布包](https://github.com/jd7438716/video-wallpaper/releases)
+
 一个只做一件事的原生 Windows 11 程序：把一段本地 H.264 视频挂到桌面图标下面，GPU 硬件解码、GPU 视频处理器转色、DirectComposition 呈现；不需要声音、不需要预解码、不需要浏览器内核。
 
-> **本仓库只包含源码、工具和配置。** 样本视频（`media/`）、`dist/` 构建产物和实机截图（`docs/wallpaper-verified.jpg`）不随仓库提交。请自备视频，按 `tools/prepare-media.ps1` 生成媒体后再构建运行。
+> **本仓库只包含源码、工具和配置。** 样本视频（`media/`）、`dist/` 构建产物和实机截图（`docs/wallpaper-verified.jpg`）不随仓库提交。GitHub Release 的便携包由 Actions 构建，并附带自动生成的占位视频；也可以自备视频，按 `tools/prepare-media.ps1` 生成媒体后再构建运行。
 
 ![应用/托盘图标](docs/icon-preview.png)
 
@@ -391,6 +396,42 @@ cmake --build build
 
 `build\bin\VideoWallpaper.exe` 是构建产物。根目录 `dist\VideoWallpaper.exe` 是可直接运行的已构建版本（静态链接 C runtime）。
 
+### 版本号
+
+- `VERSION` 是唯一的版本来源，格式 `major.minor.patch`（当前 `1.0.0`）。
+- CMake 读取它，并写入 exe 的 `FileVersion` / `ProductVersion`；程序日志、托盘提示和托盘菜单也会显示版本。
+- Release 标签必须与版本一致：`VERSION=1.0.0` 对应 tag `v1.0.0`。
+- 升版本：修改 `VERSION` → 提交 → 打新 tag 并推送：
+
+```powershell
+git tag -a v1.0.0 -m "Video Wallpaper 1.0.0"
+git push origin v1.0.0
+```
+
+### GitHub Actions 构建与发布
+
+仓库包含两个工作流：
+
+- `Build`：push 到 `main`、PR 或手动触发时，执行 `tools/build.ps1`，上传 exe 构建产物。
+- `Release`：push `v*` tag（或手动触发）时，安装 FFmpeg、生成占位媒体、执行构建、打包并上传 artifact；**只有 tag 推送才会自动创建 GitHub Release**。手动触发 `Release` 只用于验证构建和打包。
+
+Release workflow 会：
+
+1. 校验 tag 与 `VERSION` 完全一致（不一致则失败）；
+2. 生成 `media\wallpaper-900p.mp4` / `wallpaper-1080p.mp4` 两个原始占位视频；
+3. 构建并生成 `release\VideoWallpaper-vX.Y.Z-win64.zip`、`release\VideoWallpaper-vX.Y.Z-win64.exe`、`release\SHA256SUMS.txt`；
+4. 将 zip、exe 和 SHA256 文件附加到 GitHub Release，并追加自动生成的变更说明。
+
+本地复现同样的发布包（需要本机有 FFmpeg；`-Force` 会覆盖现有媒体）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\make-placeholder-media.ps1 -Force
+powershell -ExecutionPolicy Bypass -File .\tools\build.ps1
+powershell -ExecutionPolicy Bypass -File .\tools\make-release.ps1
+```
+
+release zip 里包含：`VideoWallpaper.exe`、`config.ini`、`media\`（占位视频或自备媒体）、`README.md`、`run.bat`、`docs\icon-preview.png`。未签名 exe 可能触发 SmartScreen。
+
 重新生成媒体：
 
 ```powershell
@@ -436,19 +477,26 @@ python .\tools\make-icon.py
 ```
 video-wallpaper/
 ├─ README.md                    本文件
+├─ VERSION                      版本号（发布 tag 必须匹配）
 ├─ CMakeLists.txt               CMake 工程
 ├─ config.ini                   默认配置
+├─ .github/workflows/
+│  ├─ build.yml                 CI 编译
+│  └─ release.yml               标签发布
 ├─ src/
 │  ├─ main.cpp                  窗口、托盘、热键、策略、主循环
 │  ├─ desktop_layer.h/.cpp      raised/classic 桌面层探测与挂载
 │  ├─ video_pipeline.h/.cpp     MF Source Reader + D3D11 VideoProcessor + DComp
 │  ├─ common.h/.cpp             日志、路径、HRESULT 文本
-│  └─ app.rc.in                 资源模板（图标嵌入）
+│  ├─ app.rc.in                 资源模板（图标 + 版本信息）
+│  └─ version.h.in              版本宏模板
 ├─ assets/
 │  ├─ app-icon.ico              多尺寸图标（exe / 托盘）
 │  └─ app-icon-256.png          256px 预览
 ├─ tools/
 │  ├─ prepare-media.ps1         从源视频生成 900p/1080p
+│  ├─ make-placeholder-media.ps1 生成占位视频（需要 FFmpeg）
+│  ├─ make-release.ps1          打包 zip / exe / SHA256
 │  ├─ build.ps1                 构建并同步 dist
 │  ├─ install-startup.ps1       可选的 HKCU Run 开机启动
 │  └─ make-icon.py              重新生成图标（Pillow）
@@ -468,6 +516,7 @@ video-wallpaper/
    └─ media/
       ├─ wallpaper-900p.mp4
       └─ wallpaper-1080p.mp4
+release/                        （本地发布包，不随仓库提交）
 ```
 
 ## 10. 相关事实与来源（供后续维护）

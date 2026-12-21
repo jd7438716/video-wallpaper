@@ -1,6 +1,7 @@
 #include "common.h"
 #include "desktop_layer.h"
 #include "video_pipeline.h"
+#include "version.h"
 
 #include <dwmapi.h>
 #include <commdlg.h>
@@ -1068,6 +1069,10 @@ void ShowTrayMenu() {
     if (!menu) {
         return;
     }
+    const std::wstring versionLine =
+        L"Video Wallpaper " + std::wstring(VIDEO_WALLPAPER_VERSION);
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, versionLine.c_str());
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuPause, g_userPaused ? L"继续播放" : L"暂停播放");
     AppendMenuW(menu, MF_STRING, kMenuReload, L"重新加载配置");
 
@@ -1173,7 +1178,11 @@ void UpdateTrayTip(const wchar_t* state) {
     data.hWnd = g_controller;
     data.uID = kTrayIconId;
     data.uFlags = NIF_TIP;
-    swprintf_s(data.szTip, L"Video Wallpaper - %s", state ? state : L"playing");
+    swprintf_s(
+        data.szTip,
+        L"Video Wallpaper %s - %s",
+        VIDEO_WALLPAPER_VERSION,
+        state ? state : L"playing");
     Shell_NotifyIconW(NIM_MODIFY, &data);
 }
 
@@ -1191,7 +1200,7 @@ void AddTrayIcon() {
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.uCallbackMessage = kMsgTray;
     data.hIcon = g_trayIcon;
-    swprintf_s(data.szTip, L"Video Wallpaper");
+    swprintf_s(data.szTip, L"Video Wallpaper %s", VIDEO_WALLPAPER_VERSION);
     if (Shell_NotifyIconW(NIM_ADD, &data)) {
         g_trayAdded = true;
     } else {
@@ -1806,7 +1815,7 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
 
     LogInit();
-    Logf(L"==== Video Wallpaper starting ====");
+    Logf(L"==== Video Wallpaper %s starting ====", VIDEO_WALLPAPER_VERSION);
 
     QueryPerformanceFrequency(&g_qpcFreq);
 #ifdef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION

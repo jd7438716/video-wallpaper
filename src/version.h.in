@@ -1,0 +1,3 @@
+#pragma once
+
+#define VIDEO_WALLPAPER_VERSION L"@PROJECT_VERSION@"

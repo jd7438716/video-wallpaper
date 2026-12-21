@@ -1,0 +1,45 @@
+name: Build
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+          ./tools/build.ps1
+
+      - name: Report version
+        shell: pwsh
+        run: |
+          $version = (Get-Content -LiteralPath VERSION -Raw).Trim()
+          $info = (Get-Item -LiteralPath dist\VideoWallpaper.exe).VersionInfo
+          Write-Host "VERSION file: $version"
+          Write-Host "FileVersion: $($info.FileVersion)"
+          Write-Host "ProductVersion: $($info.ProductVersion)"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VideoWallpaper-win64
+          path: |
+            dist/VideoWallpaper.exe
+            dist/run.bat
+            dist/config.ini
+            dist/README.md
+            dist/docs/icon-preview.png
+          if-no-files-found: error

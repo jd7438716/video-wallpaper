@@ -1,0 +1,88 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate version
+        shell: pwsh
+        run: |
+          $version = (Get-Content -LiteralPath VERSION -Raw).Trim()
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Tag '$env:GITHUB_REF_NAME' does not match VERSION '$version'."
+          }
+          "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Version: $version"
+
+      - name: Install FFmpeg
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+          }
+          $env:Path = "C:\ProgramData\chocolatey\bin;$env:Path"
+          Get-Command ffmpeg | Select-Object -ExpandProperty Source
+          ffmpeg -version | Select-Object -First 1
+
+      - name: Generate placeholder media
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+          ./tools/make-placeholder-media.ps1 -Force
+
+      - name: Build
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+          ./tools/build.ps1
+
+      - name: Package release
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+          ./tools/make-release.ps1 -Version $env:APP_VERSION
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VideoWallpaper-v${{ env.APP_VERSION }}-win64
+          path: |
+            release/VideoWallpaper-v${{ env.APP_VERSION }}-win64.zip
+            release/VideoWallpaper-v${{ env.APP_VERSION }}-win64.exe
+            release/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = $env:APP_VERSION
+          $tag = $env:GITHUB_REF_NAME
+          $assets = @(
+            "release/VideoWallpaper-v$version-win64.zip",
+            "release/VideoWallpaper-v$version-win64.exe",
+            "release/SHA256SUMS.txt"
+          )
+          $notes = @"
+          Windows 11 便携版视频动态壁纸。
+
+          - 解压 zip 后运行 VideoWallpaper.exe 或 run.bat
+          - media 中是 CI 自动生成的占位视频；可替换成自己的 H.264 8-bit 4:2:0、CFR、无音轨视频
+          - 未签名，首次运行可能触发 SmartScreen
+          - 使用说明和已知限制见仓库 README
+          "@
+          gh release create $tag @assets --title "VideoWallpaper $tag" --notes $notes --generate-notes --verify-tag
