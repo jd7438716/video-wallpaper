@@ -1166,76 +1166,74 @@ void ShowTrayMenu() {
     AppendMenuW(menu, MF_STRING, kMenuPause, g_userPaused ? L"继续播放" : L"暂停播放");
     AppendMenuW(menu, MF_STRING, kMenuReload, L"重新加载配置");
 
-    HMENU monitorsMenu = CreatePopupMenu();
-    if (monitorsMenu) {
-        std::vector<MonitorChoice> monitors;
-        if (CollectMonitors(monitors)) {
-            for (const auto& monitor : monitors) {
-                const int width = monitor.monitor.right - monitor.monitor.left;
-                const int height = monitor.monitor.bottom - monitor.monitor.top;
-                std::wstring shortDevice = monitor.device;
-                if (shortDevice.rfind(L"\\\\.\\", 0) == 0) {
-                    shortDevice = shortDevice.substr(4);
-                }
-                std::wstring label = std::to_wstring(monitor.index) + L": " +
-                                     std::to_wstring(width) + L"×" +
-                                     std::to_wstring(height) + L" · " + shortDevice;
-                if (monitor.primary) {
-                    label += L" primary";
-                }
-                if (!monitor.hardwareName.empty()) {
-                    label += L" · " + monitor.hardwareName;
-                }
-
-                const EffectiveSettings settings =
-                    GetEffectiveSettings(monitor, monitors);
-                const std::wstring info = L"当前视频: " +
-                    (settings.videoPath.empty()
-                         ? L"未配置"
-                         : std::filesystem::path(settings.videoPath).filename().wstring());
-
-                HMENU submenu = CreatePopupMenu();
-                if (!submenu) {
-                    continue;
-                }
-                AppendMenuW(submenu, MF_STRING | MF_GRAYED, 0, info.c_str());
-                AppendMenuW(
-                    submenu,
-                    MF_STRING,
-                    kMonMenuEnableBase + monitor.index,
-                    settings.enabled ? L"停用此显示器" : L"启用此显示器");
-                AppendMenuW(
-                    submenu,
-                    MF_STRING,
-                    kMonMenuVideoBase + monitor.index,
-                    L"选择视频...");
-                AppendMenuW(submenu, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(
-                    submenu,
-                    MF_STRING | (settings.cover ? MF_CHECKED : 0),
-                    kMonMenuCoverBase + monitor.index,
-                    L"裁切填满 (cover)");
-                AppendMenuW(
-                    submenu,
-                    MF_STRING | (!settings.cover ? MF_CHECKED : 0),
-                    kMonMenuContainBase + monitor.index,
-                    L"保留黑边 (contain)");
-                AppendMenuW(
-                    monitorsMenu,
-                    MF_POPUP,
-                    reinterpret_cast<UINT_PTR>(submenu),
-                    label.c_str());
+    // Each monitor is a direct submenu of the tray menu. The old "显示器设置" wrapper
+    // added an extra level without grouping anything else, so it was removed.
+    std::vector<MonitorChoice> monitors;
+    if (CollectMonitors(monitors)) {
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        for (const auto& monitor : monitors) {
+            const int width = monitor.monitor.right - monitor.monitor.left;
+            const int height = monitor.monitor.bottom - monitor.monitor.top;
+            std::wstring shortDevice = monitor.device;
+            if (shortDevice.rfind(L"\\\\.\\", 0) == 0) {
+                shortDevice = shortDevice.substr(4);
             }
-        } else {
-            AppendMenuW(monitorsMenu, MF_STRING | MF_GRAYED, 0, L"未检测到显示器");
+
+            const EffectiveSettings settings =
+                GetEffectiveSettings(monitor, monitors);
+            const std::wstring info = L"当前视频: " +
+                (settings.videoPath.empty()
+                     ? L"未配置"
+                     : std::filesystem::path(settings.videoPath).filename().wstring());
+
+            HMENU submenu = CreatePopupMenu();
+            if (!submenu) {
+                continue;
+            }
+            AppendMenuW(submenu, MF_STRING | MF_GRAYED, 0, info.c_str());
+            AppendMenuW(
+                submenu,
+                MF_STRING,
+                kMonMenuEnableBase + monitor.index,
+                settings.enabled ? L"停用此显示器" : L"启用此显示器");
+            AppendMenuW(
+                submenu,
+                MF_STRING,
+                kMonMenuVideoBase + monitor.index,
+                L"选择视频...");
+            AppendMenuW(submenu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(
+                submenu,
+                MF_STRING | (settings.cover ? MF_CHECKED : 0),
+                kMonMenuCoverBase + monitor.index,
+                L"裁切填满 (cover)");
+            AppendMenuW(
+                submenu,
+                MF_STRING | (!settings.cover ? MF_CHECKED : 0),
+                kMonMenuContainBase + monitor.index,
+                L"保留黑边 (contain)");
+
+            std::wstring label = std::to_wstring(monitor.index) + L": " +
+                                 std::to_wstring(width) + L"×" +
+                                 std::to_wstring(height) + L" · " + shortDevice;
+            if (monitor.primary) {
+                label += L" primary";
+            }
+            if (!monitor.hardwareName.empty()) {
+                label += L" · " + monitor.hardwareName;
+            }
+            label += settings.enabled ? L" · 已启用" : L" · 已停用";
+            AppendMenuW(
+                menu,
+                MF_POPUP,
+                reinterpret_cast<UINT_PTR>(submenu),
+                label.c_str());
         }
-        AppendMenuW(
-            menu,
-            MF_POPUP,
-            reinterpret_cast<UINT_PTR>(monitorsMenu),
-            L"显示器设置");
+    } else {
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"未检测到显示器");
     }
 
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuOpenConfig, L"编辑配置文件");
     AppendMenuW(
         menu,
