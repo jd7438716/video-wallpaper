@@ -14,7 +14,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate version
         shell: pwsh
@@ -55,7 +55,7 @@ jobs:
           ./tools/make-release.ps1 -Version $env:APP_VERSION
 
       - name: Upload release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: VideoWallpaper-v${{ env.APP_VERSION }}-win64
           path: |
