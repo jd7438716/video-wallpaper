@@ -477,6 +477,7 @@ python .\tools\make-icon.py
 ```
 video-wallpaper/
 ├─ README.md                    本文件
+├─ LICENSE                      MIT 开源协议
 ├─ VERSION                      版本号（发布 tag 必须匹配）
 ├─ CMakeLists.txt               CMake 工程
 ├─ config.ini                   默认配置
@@ -511,6 +512,7 @@ video-wallpaper/
    ├─ config.ini                运行时配置（菜单会追加 [monitor:hw-...] section）
    ├─ run.bat                   启动脚本
    ├─ README.md                 本文件副本（便于随包阅读）
+   ├─ LICENSE                   MIT 开源协议副本
    ├─ docs/wallpaper-verified.jpg
    ├─ docs/icon-preview.png
    └─ media/
@@ -527,3 +529,9 @@ release/                        （本地发布包，不随仓库提交）
 - Media Foundation `MF_SOURCE_READER_D3D_MANAGER`：向 Source Reader 提供 D3D11 device manager 以启用 DXVA；`MF_SOURCE_READER_DISABLE_DXVA=FALSE`。
 - FeatherWall 架构说明：raised desktop 上 GDI/重定向表面不被组合，必须使用 DirectComposition + composition swapchain。
 - 这些是社区对未文档化行为的逆向/实战总结，不是 Microsoft 的公开 API 承诺。
+
+## 11. 开源协议
+
+本项目采用 [MIT License](LICENSE) 开源。
+
+在 MIT 协议下，任何人都可以免费使用、复制、修改、合并、发布、分发、再许可和/或销售本软件的副本，唯一条件是：在软件的所有副本或重要部分中保留上述版权声明和本许可声明。软件按“原样”提供，不附带任何形式的明示或默示担保。

@@ -122,6 +122,10 @@ $readme = Join-Path $Root 'README.md'
 if (Test-Path -LiteralPath $readme) {
     Copy-Item -LiteralPath $readme -Destination (Join-Path $Dist 'README.md') -Force
 }
+$license = Join-Path $Root 'LICENSE'
+if (Test-Path -LiteralPath $license) {
+    Copy-Item -LiteralPath $license -Destination (Join-Path $Dist 'LICENSE') -Force
+}
 $screenshot = Join-Path $Root 'docs\wallpaper-verified.jpg'
 if (Test-Path -LiteralPath $screenshot) {
     Copy-Item -LiteralPath $screenshot -Destination (Join-Path $Dist 'docs\wallpaper-verified.jpg') -Force
