@@ -4,6 +4,7 @@
 
 #include <dwmapi.h>
 #include <commdlg.h>
+#include <codecapi.h>
 #include <shellapi.h>
 #include <shellscalingapi.h>
 #include <shlobj.h>
@@ -769,6 +770,198 @@ std::wstring PickVideoFile() {
     return absolute.lexically_normal().wstring();
 }
 
+struct VideoProbeResult {
+    bool readable = false;
+    bool h264 = false;
+    bool compatible = false;
+    HRESULT hr = S_OK;
+    GUID subtype = GUID_NULL;
+    UINT32 profile = 0;
+    UINT32 width = 0;
+    UINT32 height = 0;
+    UINT32 fpsNum = 0;
+    UINT32 fpsDen = 0;
+    std::wstring error;
+};
+
+std::wstring VideoCodecName(GUID subtype) {
+    if (subtype == MFVideoFormat_H264 || subtype == MFVideoFormat_H264_ES) {
+        return L"H.264";
+    }
+    if (subtype == MFVideoFormat_HEVC || subtype == MFVideoFormat_HEVC_ES) {
+        return L"HEVC";
+    }
+    if (subtype == MFVideoFormat_AV1) {
+        return L"AV1";
+    }
+    if (subtype == MFVideoFormat_VP90) {
+        return L"VP9";
+    }
+    if (subtype == MFVideoFormat_VP80) {
+        return L"VP8";
+    }
+    if (subtype == MFVideoFormat_MPEG2) {
+        return L"MPEG-2";
+    }
+    if (subtype == MFVideoFormat_WMV3) {
+        return L"WMV3";
+    }
+    if (subtype == MFVideoFormat_WVC1) {
+        return L"VC-1";
+    }
+    return L"其他编码";
+}
+
+std::wstring H264ProfileName(UINT32 profile) {
+    switch (profile) {
+    case eAVEncH264VProfile_Base:
+        return L"Base/Simple";
+    case eAVEncH264VProfile_Main:
+        return L"Main";
+    case eAVEncH264VProfile_Extended:
+        return L"Extended";
+    case eAVEncH264VProfile_High:
+        return L"High";
+    case eAVEncH264VProfile_High10:
+        return L"High 10";
+    case eAVEncH264VProfile_422:
+        return L"High 4:2:2";
+    case eAVEncH264VProfile_444:
+        return L"High 4:4:4";
+    case eAVEncH264VProfile_unknown:
+        return L"profile 未知";
+    default:
+        return L"profile " + std::to_wstring(profile);
+    }
+}
+
+bool IsH264ProfileCompatible(UINT32 profile) {
+    return profile != eAVEncH264VProfile_High10 &&
+           profile != eAVEncH264VProfile_422 &&
+           profile != eAVEncH264VProfile_444;
+}
+
+VideoProbeResult ProbeVideoFile(const std::wstring& path) {
+    VideoProbeResult result;
+    ComPtr<IMFSourceReader> reader;
+    HRESULT hr =
+        MFCreateSourceReaderFromURL(path.c_str(), nullptr, reader.GetAddressOf());
+    if (FAILED(hr)) {
+        result.hr = hr;
+        result.error = L"无法打开文件";
+        Logf(L"Video probe: open failed (%s), hr=%s",
+             path.c_str(), HrToString(hr).c_str());
+        return result;
+    }
+
+    reader->SetStreamSelection(
+        static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+    reader->SetStreamSelection(
+        static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), TRUE);
+
+    ComPtr<IMFMediaType> type;
+    hr = reader->GetNativeMediaType(
+        static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM),
+        0,
+        type.GetAddressOf());
+    if (FAILED(hr)) {
+        result.hr = hr;
+        result.error = L"文件中没有可用的视频流";
+        Logf(L"Video probe: no native video type (%s), hr=%s",
+             path.c_str(), HrToString(hr).c_str());
+        return result;
+    }
+
+    GUID major = GUID_NULL;
+    type->GetGUID(MF_MT_MAJOR_TYPE, &major);
+    type->GetGUID(MF_MT_SUBTYPE, &result.subtype);
+    MFGetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, &result.width, &result.height);
+    MFGetAttributeRatio(type.Get(), MF_MT_FRAME_RATE, &result.fpsNum, &result.fpsDen);
+    type->GetUINT32(MF_MT_MPEG2_PROFILE, &result.profile);
+
+    result.readable = (major == MFMediaType_Video);
+    if (!result.readable) {
+        result.hr = E_FAIL;
+        result.error = L"首选流不是视频";
+        Logf(L"Video probe: first stream is not video (%s)", path.c_str());
+        return result;
+    }
+
+    result.h264 = result.subtype == MFVideoFormat_H264 ||
+                  result.subtype == MFVideoFormat_H264_ES;
+    result.compatible = result.h264 && IsH264ProfileCompatible(result.profile);
+
+    Logf(
+        L"Video probe: codec=%s profile=%u size=%ux%u fps=%u/%u compatible=%d",
+        VideoCodecName(result.subtype).c_str(),
+        result.profile,
+        result.width,
+        result.height,
+        result.fpsNum,
+        result.fpsDen,
+        result.compatible ? 1 : 0);
+    return result;
+}
+
+bool ConfirmVideoUse(const std::wstring& path, const VideoProbeResult& probe) {
+    std::wstring message;
+    if (!probe.readable) {
+        message = L"无法读取视频信息：";
+        if (!probe.error.empty()) {
+            message += probe.error;
+        } else {
+            message += L"未知错误";
+        }
+        if (FAILED(probe.hr)) {
+            message += L"\n" + HrToString(probe.hr);
+        }
+        message +=
+            L"\n\n文件可能不是视频、已损坏，或缺少对应解码器。"
+            L"\n\n仍然使用这个文件？";
+        return MessageBoxW(
+                   g_controller,
+                   message.c_str(),
+                   L"视频兼容性提示",
+                   MB_ICONERROR | MB_YESNO | MB_DEFBUTTON2) == IDYES;
+    }
+
+    std::wstring codec = VideoCodecName(probe.subtype);
+    if (probe.h264) {
+        codec += L" " + H264ProfileName(probe.profile);
+    }
+
+    message = L"文件：" + std::filesystem::path(path).filename().wstring() + L"\n";
+    message += L"编码：" + codec;
+    if (probe.width > 0 && probe.height > 0) {
+        message += L"，" + std::to_wstring(probe.width) + L"×" +
+                   std::to_wstring(probe.height);
+    }
+    if (probe.fpsNum > 0 && probe.fpsDen > 0) {
+        message += L" @ " + std::to_wstring(probe.fpsNum) + L"/" +
+                   std::to_wstring(probe.fpsDen) + L" fps";
+    }
+    message += L"\n\n";
+    if (probe.h264 && !probe.compatible) {
+        message +=
+            L"这是 H.264，但不是推荐的 8-bit 4:2:0（High 10 / 4:2:2 / 4:4:4）。"
+            L"\n当前管线只请求 NV12 输出，可能无法正确播放或会降级。";
+    } else {
+        message +=
+            L"这不是 H.264。能否播放取决于系统解码器和扩展（HEVC/AV1 等），"
+            L"\n可能需要软件解码，或者根本无法播放。";
+    }
+    message +=
+        L"\n\n推荐：H.264 High，8-bit 4:2:0（yuv420p），CFR，无音轨。"
+        L"\n建议先用 tools\\prepare-media.ps1 转成兼容文件后再选择。"
+        L"\n\n仍然使用这个文件？";
+
+    return MessageBoxW(
+               g_controller,
+               message.c_str(),
+               L"视频兼容性提示",
+               MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES;
+}
+
 void SaveHardwareSettings(const MonitorChoice& monitor, const EffectiveSettings& settings) {
     if (monitor.hardwareKey.empty()) {
         Logf(L"Settings: %s has no hardware key", MonitorLabel(monitor).c_str());
@@ -845,6 +1038,12 @@ bool HandleMonitorMenuCommand(UINT id) {
     case Action::Video: {
         const std::wstring videoPath = PickVideoFile();
         if (videoPath.empty()) {
+            return true;
+        }
+        const VideoProbeResult probe = ProbeVideoFile(videoPath);
+        if (!probe.compatible && !ConfirmVideoUse(videoPath, probe)) {
+            Logf(L"Settings: user cancelled incompatible video: %s",
+                 videoPath.c_str());
             return true;
         }
         settings.videoPath = videoPath;
@@ -1544,6 +1743,48 @@ bool CreateController(HINSTANCE instance) {
 int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     // Per-monitor physical coordinates for the wallpaper windows and cover checks.
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+    // Diagnostic-only path: inspect a candidate file without opening the UI.
+    {
+        int probeArgc = 0;
+        std::wstring probePath;
+        if (LPWSTR* probeArgv = CommandLineToArgvW(GetCommandLineW(), &probeArgc)) {
+            if (probeArgc >= 3 && EqualsIgnoreCase(probeArgv[1], L"--probe-video")) {
+                probePath = probeArgv[2];
+            }
+            LocalFree(probeArgv);
+        }
+        if (!probePath.empty()) {
+            LogInit();
+            const HRESULT probeCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            if (FAILED(probeCom)) {
+                Logf(L"Probe CLI: CoInitializeEx failed");
+                return 1;
+            }
+            const HRESULT probeMf = MFStartup(MF_VERSION, MFSTARTUP_FULL);
+            if (FAILED(probeMf)) {
+                Logf(L"Probe CLI: MFStartup failed");
+                CoUninitialize();
+                return 1;
+            }
+            const VideoProbeResult probe = ProbeVideoFile(probePath);
+            Logf(
+                L"Probe CLI result: path=%s readable=%d h264=%d compatible=%d codec=%s profile=%u size=%ux%u fps=%u/%u",
+                probePath.c_str(),
+                probe.readable ? 1 : 0,
+                probe.h264 ? 1 : 0,
+                probe.compatible ? 1 : 0,
+                VideoCodecName(probe.subtype).c_str(),
+                probe.profile,
+                probe.width,
+                probe.height,
+                probe.fpsNum,
+                probe.fpsDen);
+            MFShutdown();
+            CoUninitialize();
+            return 0;
+        }
+    }
 
     HANDLE singleInstance = CreateMutexW(nullptr, TRUE, L"Local\\VideoWallpaper.SingleInstance");
     if (!singleInstance || GetLastError() == ERROR_ALREADY_EXISTS) {

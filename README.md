@@ -109,6 +109,21 @@ fill=contain
 2. 编辑对应 `[monitor:*]` 的 `video=`，保存。
 3. 右键托盘 → **重新加载配置**，无需重启程序。
 
+选择文件后，程序会先用 Media Foundation 读取首个视频流的编码信息：
+
+- H.264 Base/Main/High（8-bit 4:2:0）直接接受；
+- H.264 High 10 / 4:2:2 / 4:4:4，以及 HEVC、AV1、VP9 等非 H.264 编码，会弹出兼容性提示；
+- 提示默认按钮是“否/取消”，可以手动选择“是”仍然使用；程序**不会自动转码**；
+- 无法读取、没有视频流或文件损坏时，也会弹出错误提示。
+
+提示里会显示编码、H.264 profile、分辨率和帧率。可以先运行 `tools\prepare-media.ps1` 转成兼容文件，再重新选择。单独检查某个文件可以用：
+
+```powershell
+dist\VideoWallpaper.exe --probe-video "C:\path\to\video.mp4"
+```
+
+结果会写入 `dist\wallpaper.log`，不会打开界面或修改配置。
+
 运行时推荐的背景视频：
 
 | 要求 | 推荐 | 说明 |
@@ -331,6 +346,7 @@ Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory 
 | 多显示器独立配置 | 通过 | 同时启用 2 台：主屏 900p/`cover`、竖屏 1080p/`contain`；日志分别创建 `Monitor 1`、`Monitor 2` scene |
 | 设备名 section key | 通过 | 临时使用 `[monitor:DISPLAY2]` 成功匹配并创建第二块屏 |
 | 菜单写硬件配置 | 通过 | 模拟菜单命令启停副屏、切换 cover/contain，写入 `[monitor:hw-...]` 并热重载；文件选择对话框可打开 |
+| 视频编码检测 | 通过 | `--probe-video`：H.264 Constrained Baseline / High（8-bit）兼容；HEVC Main10、H.264 High10 不兼容；菜单选择路径已接入提示 |
 | 按硬件 ID 自动匹配 | 通过 | 日志输出两块屏的 `hw-...` 键；硬件 section 优先级高于 legacy section |
 | 未配置显示器默认回退 | 通过 | 临时配置只保留主屏 section，副屏自动使用 900p 默认视频创建 scene |
 | 办公室/家里跨地点自动应用 | 机制就绪，未实机 | 按 monitor DeviceID 记忆；未在两个地点实际插拔验证 |
@@ -413,6 +429,7 @@ python .\tools\make-icon.py
 12. **性能数字依赖机器、素材和屏数**：本机是 Intel Arc 核显 + 2880×1800；其他分辨率/独显/CPU 会有差异。
 13. **按硬件 ID 记忆，不是按地点**：显示器身份来自 DeviceID；更换接口/扩展坞或系统把同型号屏识别成同一 ID 时，可能被当作新设备或共用配置。同一块屏在办公室和家里会沿用同一份设置；要“同屏不同地点不同内容”需要额外布局功能。未配置的屏默认用 `[wallpaper]` 的默认视频，可在菜单里修改或禁用。
 14. **菜单只覆盖常用项**：每屏的启用、选择视频、fill 在菜单里；暂停策略等高级项仍在 INI 中。
+15. **不自动转码**：选择非 H.264 8-bit 文件时只弹出兼容性提示，默认取消；不会擅自转码或替换原文件。需要用户运行 `prepare-media.ps1`。检测基于源视频流的 codec/profile；无法读取时也允许用户选择仍然使用。
 
 ## 9. 文件清单
 
