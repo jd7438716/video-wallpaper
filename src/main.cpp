@@ -1164,7 +1164,7 @@ std::wstring BuildVideoIssueMessage(const std::wstring& path, const VideoProbeRe
         message +=
             L"这是 H.264，但不是推荐的 8-bit 4:2:0（High 10 / 4:2:2 / 4:4:4）。"
             L"\n当前管线只请求 NV12 输出，可能无法正确播放或会降级。";
-    } else if (probe.av1) {
+    } else if (probe.av1 && !probe.compatible) {
         message +=
             L"这是 AV1，但本机的 Media Foundation 解码器无法输出 D3D11 NV12 帧。"
             L"\n可能缺少或禁用了 AV1 解码器 / 硬件解码；可以安装更新 AV1 视频扩展。";
@@ -1198,13 +1198,58 @@ bool ConfirmVideoConvert(const std::wstring& path, const VideoProbeResult& probe
                MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON1) == IDYES;
 }
 
-void ShowFfmpegMissing(const std::wstring& path, const VideoProbeResult& probe) {
-    std::wstring message = BuildVideoIssueMessage(path, probe);
+enum class Av1PlaybackChoice {
+    Direct,
+    Convert,
+    Cancel,
+};
+
+Av1PlaybackChoice AskAv1PlaybackChoice(const std::wstring& path, const VideoProbeResult& probe) {
+    std::wstring message =
+        L"检测到本机可解码的 AV1 视频：\n" +
+        std::filesystem::path(path).filename().wstring();
+    if (probe.width > 0 && probe.height > 0) {
+        message += L"\n" + std::to_wstring(probe.width) + L"×" +
+                   std::to_wstring(probe.height);
+        if (probe.fpsNum > 0 && probe.fpsDen > 0) {
+            message += L" @ " + std::to_wstring(probe.fpsNum) + L"/" +
+                       std::to_wstring(probe.fpsDen) + L" fps";
+        }
+    }
     message +=
-        L"\n\n未检测到 ffmpeg，无法自动转换。"
-        L"\n请安装 ffmpeg 并加入 PATH（或把 ffmpeg.exe 放到程序目录），"
-        L"\n也可以先运行 tools\\prepare-media.ps1 转换后再选择。"
-        L"\n当前壁纸保持不变。";
+        L"\n\n直接使用（是/Y）：立即播放原文件，不生成大文件；GPU 解码 / 视频处理负载较高。"
+        L"\n转换后使用（否/N）：先转为 H.264 30fps 再播放，省 GPU 视频引擎负载，但转换耗时且占磁盘。"
+        L"\n取消：不更改当前壁纸。";
+    const int choice = MessageBoxW(
+        g_controller,
+        message.c_str(),
+        L"AV1 视频：直接使用还是转换？",
+        MB_ICONQUESTION | MB_YESNOCANCEL | MB_DEFBUTTON1);
+    if (choice == IDYES) {
+        return Av1PlaybackChoice::Direct;
+    }
+    if (choice == IDNO) {
+        return Av1PlaybackChoice::Convert;
+    }
+    return Av1PlaybackChoice::Cancel;
+}
+
+void ShowFfmpegMissing(const std::wstring& path, const VideoProbeResult& probe) {
+    std::wstring message;
+    if (probe.compatible) {
+        message =
+            L"未检测到 ffmpeg，无法把这段 AV1 转成 H.264。"
+            L"\n可以重新选择该文件并在提示里选“是/Y”直接使用原文件，"
+            L"\n或安装 ffmpeg 并加入 PATH（或把 ffmpeg.exe 放到程序目录）后再选“否/N”。"
+            L"\n当前壁纸保持不变。";
+    } else {
+        message = BuildVideoIssueMessage(path, probe);
+        message +=
+            L"\n\n未检测到 ffmpeg，无法自动转换。"
+            L"\n请安装 ffmpeg 并加入 PATH（或把 ffmpeg.exe 放到程序目录），"
+            L"\n也可以先运行 tools\\prepare-media.ps1 转换后再选择。"
+            L"\n当前壁纸保持不变。";
+    }
     MessageBoxW(g_controller, message.c_str(), L"视频兼容性提示", MB_ICONERROR | MB_OK);
 }
 
@@ -1309,19 +1354,8 @@ bool HandleMonitorMenuCommand(UINT id) {
             return true;
         }
         const VideoProbeResult probe = ProbeVideoFile(videoPath);
-        if (!probe.compatible) {
-            if (FindFfmpeg().empty()) {
-                Logf(L"Settings: incompatible video and ffmpeg not found: %s",
-                     videoPath.c_str());
-                ShowFfmpegMissing(videoPath, probe);
-                return true;
-            }
-            if (!ConfirmVideoConvert(videoPath, probe)) {
-                Logf(L"Settings: user cancelled incompatible video: %s",
-                     videoPath.c_str());
-                return true;
-            }
 
+        auto convertAndUse = [&]() -> bool {
             std::wstring convertedPath;
             std::wstring convertError;
             ScopedFlag converting(g_convertingVideo);
@@ -1333,24 +1367,60 @@ bool HandleMonitorMenuCommand(UINT id) {
             if (result == VideoConversionResult::Cancelled) {
                 Logf(L"Settings: user cancelled video conversion: %s",
                      videoPath.c_str());
-                return true;
+                return false;
             }
             if (result != VideoConversionResult::Success) {
                 Logf(L"Settings: video conversion failed for %s: %s",
                      videoPath.c_str(),
                      convertError.c_str());
                 ShowConversionFailure(convertError);
-                return true;
+                return false;
             }
             const VideoProbeResult convertedProbe = ProbeVideoFile(convertedPath);
             if (!convertedProbe.compatible) {
                 Logf(L"Settings: converted video is still incompatible: %s",
                      convertedPath.c_str());
                 ShowConversionFailure(L"转换后的文件仍不是兼容的 H.264 8-bit 4:2:0 视频。");
-                return true;
+                return false;
             }
             Logf(L"Settings: using converted video: %s", convertedPath.c_str());
             videoPath = convertedPath;
+            return true;
+        };
+
+        if (!probe.compatible) {
+            if (FindFfmpeg().empty()) {
+                Logf(L"Settings: incompatible video and ffmpeg not found: %s",
+                     videoPath.c_str());
+                ShowFfmpegMissing(videoPath, probe);
+                return true;
+            }
+            if (!ConfirmVideoConvert(videoPath, probe)) {
+                Logf(L"Settings: user cancelled incompatible video: %s",
+                    videoPath.c_str());
+                return true;
+            }
+            if (!convertAndUse()) {
+                return true;
+            }
+        } else if (probe.av1) {
+            const Av1PlaybackChoice choice = AskAv1PlaybackChoice(videoPath, probe);
+            if (choice == Av1PlaybackChoice::Direct) {
+                Logf(L"Settings: using AV1 directly: %s", videoPath.c_str());
+            } else if (choice == Av1PlaybackChoice::Convert) {
+                if (FindFfmpeg().empty()) {
+                    Logf(L"Settings: AV1 conversion requested but ffmpeg not found: %s",
+                         videoPath.c_str());
+                    ShowFfmpegMissing(videoPath, probe);
+                    return true;
+                }
+                if (!convertAndUse()) {
+                    return true;
+                }
+            } else {
+                Logf(L"Settings: user cancelled AV1 choice: %s", videoPath.c_str());
+                return true;
+            }
         }
         settings.videoPath = videoPath;
         settings.enabled = true;

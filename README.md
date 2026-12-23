@@ -123,7 +123,7 @@ fill=contain
 选择文件后，程序会先用 Media Foundation 读取首个视频流的编码信息：
 
 - H.264 Base/Main/High（8-bit 4:2:0）直接接受；
-- AV1：先用 Media Foundation 实际试解，能输出 D3D11 NV12 帧就直接接受（不转码）；本机已通过，可播 1080p60 AV1。没有可用 AV1 解码器时仍走兼容性提示/自动转换；
+- AV1：先用 Media Foundation 实际试解，能输出 D3D11 NV12 帧则视为可播放。选中后会弹窗让你选：是(Y) 直接使用原文件（不转码、保持源帧率，GPU 负载较高）/ 否(N) 先转成 H.264 30fps 再使用（省 GPU 视频引擎负载，但转换耗时、输出文件大）/ 取消。没有可用 AV1 解码器时仍走兼容性提示/自动转换；
 - H.264 High 10 / 4:2:2 / 4:4:4，以及 HEVC、VP9 等其它非 H.264 编码，会弹出兼容性提示；
 - 提示默认按钮是“是/转换”：确认后程序会自动调用 ffmpeg 转成 H.264 High、8-bit 4:2:0、CFR、无音轨的 MP4，再应用转换结果；选择“否”则取消，当前壁纸不变；
 - 自动转换的输出写在源文件同目录的 `<原文件名>-h264.mp4`（目录不可写时写到程序目录的 `media\converted\`），**不会修改原文件**；同源文件已存在且更新的兼容输出会被直接复用；
@@ -370,6 +370,7 @@ Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory 
 | 菜单写硬件配置 | 通过 | 模拟菜单命令启停副屏、切换 cover/contain，写入 `[monitor:hw-...]` 并热重载；文件选择对话框可打开 |
 | 视频编码检测 | 通过 | `--probe-video`：H.264 Constrained Baseline / High（8-bit）兼容；HEVC Main10、H.264 High10 不兼容；菜单选择路径已接入提示 |
 | AV1 直接播放（2026-12-23） | 通过 | 1080p60 AV1 Main 8-bit：`--probe-video` 先试解 3 帧得到 `AV1 decode probe: D3D11 NV12 OK` 且 `compatible=1`；不转码直接进入管线，日志 `decoder D3D11-aware=1`、`Pipeline ready ... @ 60/1 fps`；不再需要 `-h264.mp4` |
+| AV1 转换 / 直接选择（2026-12-23） | 已实现，未自动化点击 | 选中可解码 AV1 后弹窗：是(Y)=直接使用，否(N)=转 H.264 30fps 后使用，取消=不改壁纸；要转换时复用的仍是原有自动转换流程 |
 | 按硬件 ID 自动匹配 | 通过 | 日志输出两块屏的 `hw-...` 键；硬件 section 优先级高于 legacy section |
 | 陌生显示器默认停用 | 通过 | 只有 `primary`/数字/设备名 section、没有 `hw-` section 的显示器不会创建 scene；日志记录“has no hardware profile; disabled by default” |
 | 办公室/家里跨地点自动应用 | 机制就绪，未实机 | 按 monitor DeviceID 记忆；未在两个地点实际插拔验证 |
