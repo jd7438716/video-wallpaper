@@ -5,7 +5,7 @@
 
 > 当前版本：**1.0.0** · [下载发布包](https://github.com/jd7438716/video-wallpaper/releases)
 
-一个只做一件事的原生 Windows 11 程序：把一段本地 H.264 视频挂到桌面图标下面，GPU 硬件解码、GPU 视频处理器转色、DirectComposition 呈现；不需要声音、不需要预解码、不需要浏览器内核。
+一个只做一件事的原生 Windows 11 程序：把一段本地 H.264（或本机 Media Foundation 可解的 AV1）视频挂到桌面图标下面，GPU 硬件解码、GPU 视频处理器转色、DirectComposition 呈现；不需要声音、不需要预解码、不需要浏览器内核。
 
 > **本仓库只包含源码、工具和配置。** 样本视频（`media/`）、`dist/` 构建产物和实机截图（`docs/wallpaper-verified.jpg`）不随仓库提交。GitHub Release 的便携包由 Actions 构建，并附带自动生成的占位视频；也可以自备视频，按 `tools/prepare-media.ps1` 生成媒体后再构建运行。
 
@@ -21,7 +21,7 @@
 | 转色/缩放 | D3D11 `ID3D11VideoProcessor`（NV12 → BGRA） | GPU 固定功能模块，避免 CPU 每帧拷贝 |
 | 呈现 | DirectComposition visual + composition swapchain | Windows 11 24H2+ 的 raised desktop 不组合子窗口的 GDI/重定向表面；DComp 视觉层才可靠 |
 | 桌面挂载 | `Progman` / `WorkerW`（按窗口样式探测两套层级） | Windows 没有公开的动态壁纸 API，这是第三方可用的最低挂载点 |
-| 视频编码 | H.264 High 8-bit yuv420p，无音频 | 系统内置 H.264 解码器，不依赖 HEVC Video Extensions；兼容性最好 |
+| 视频编码 | H.264 High 8-bit yuv420p，无音频；AV1 可选 | H.264 系统内置解码器、兼容性最好；AV1 只有在实际试解通过（Media Foundation 可输出 D3D11 NV12）时才直接播放 |
 | 音频 | 完全去除 | 壁纸不需要声音，少一个解码器/同步源 |
 | 预解码 | 不做，流式解码 | 13 秒 900p 整段预解码约 434 MB NV12，远大于流式帧池；流式只需固定几帧缓冲 |
 | 本机 resolution | 自动按源视频裁切尺寸建 surface，再由 DComp 缩放到物理屏幕 | 不在视频处理器里把 900p 硬放大到 2880×1800；本进程显存/显存带宽更低 |
@@ -123,7 +123,8 @@ fill=contain
 选择文件后，程序会先用 Media Foundation 读取首个视频流的编码信息：
 
 - H.264 Base/Main/High（8-bit 4:2:0）直接接受；
-- H.264 High 10 / 4:2:2 / 4:4:4，以及 HEVC、AV1、VP9 等非 H.264 编码，会弹出兼容性提示；
+- AV1：先用 Media Foundation 实际试解，能输出 D3D11 NV12 帧就直接接受（不转码）；本机已通过，可播 1080p60 AV1。没有可用 AV1 解码器时仍走兼容性提示/自动转换；
+- H.264 High 10 / 4:2:2 / 4:4:4，以及 HEVC、VP9 等其它非 H.264 编码，会弹出兼容性提示；
 - 提示默认按钮是“是/转换”：确认后程序会自动调用 ffmpeg 转成 H.264 High、8-bit 4:2:0、CFR、无音轨的 MP4，再应用转换结果；选择“否”则取消，当前壁纸不变；
 - 自动转换的输出写在源文件同目录的 `<原文件名>-h264.mp4`（目录不可写时写到程序目录的 `media\converted\`），**不会修改原文件**；同源文件已存在且更新的兼容输出会被直接复用；
 - 自动转换需要 ffmpeg：把 `ffmpeg.exe` 放到程序目录（或程序目录的 `tools\`、`bin\`）或加入 `PATH`；未找到 ffmpeg 时只提示，不会应用不兼容的视频；
@@ -150,7 +151,7 @@ dist\VideoWallpaper.exe --convert-video "C:\path\to\video.mp4"
 | 要求 | 推荐 | 说明 |
 |---|---|---|
 | 容器 | MP4 | 本地文件；运行时不做网络流 |
-| 视频编码 | H.264 High，8-bit 4:2:0（`yuv420p`） | 系统内置解码器，硬件解码兼容性最好；避免默认依赖 HEVC Video Extensions |
+| 视频编码 | H.264 High，8-bit 4:2:0（`yuv420p`）首选 | 系统内置解码器，硬件解码兼容性最好，不依赖扩展；AV1 需本机 Media Foundation 解码器能输出 D3D11 NV12（本机可用，但跨机器兼容性不如 H.264） |
 | 帧率 | 恒定帧率 24/25/30 fps | 本程序按媒体帧率调度；VFR 视频的建议先转成 CFR |
 | 音频 | 无音轨（`-an`） | 程序只选视频流；带音轨也不会播放，但转码删除更干净 |
 | 颜色 | SDR BT.709 limited | 不支持 HDR/10-bit/alpha |
@@ -289,7 +290,7 @@ ffmpeg -i input.mp4 -an -map 0:v:0 -c:v libx264 -preset slow -crf 19 `
 
 要点：
 - `-an` 彻底删除音轨；运行时也不选音频流。
-- H.264 High 8-bit 4:2:0 是硬件解码兼容性最稳的组合；不要用 10-bit、HEVC 或 AV1 做默认素材。
+- H.264 High 8-bit 4:2:0 是硬件解码兼容性最稳的组合，默认素材仍用它；AV1 仅在兼容性检测通过时直接播放（见第 2 节）；不要用 10-bit 或 HEVC 做默认素材。
 - `-bf 0`、`ref=2` 减少解码参考帧/帧池；`keyint=60`（2 秒）保证循环重启的关键帧距离。
 - `+faststart` 让 moov 在文件头，循环 seek 更快。
 - 颜色标签用 BT.709 limited，运行时视频处理器也按 BT.709 limited 处理。
@@ -368,6 +369,7 @@ Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory 
 | 设备名 section key | 通过 | 临时使用 `[monitor:DISPLAY2]` 成功匹配并创建第二块屏 |
 | 菜单写硬件配置 | 通过 | 模拟菜单命令启停副屏、切换 cover/contain，写入 `[monitor:hw-...]` 并热重载；文件选择对话框可打开 |
 | 视频编码检测 | 通过 | `--probe-video`：H.264 Constrained Baseline / High（8-bit）兼容；HEVC Main10、H.264 High10 不兼容；菜单选择路径已接入提示 |
+| AV1 直接播放（2026-12-23） | 通过 | 1080p60 AV1 Main 8-bit：`--probe-video` 先试解 3 帧得到 `AV1 decode probe: D3D11 NV12 OK` 且 `compatible=1`；不转码直接进入管线，日志 `decoder D3D11-aware=1`、`Pipeline ready ... @ 60/1 fps`；不再需要 `-h264.mp4` |
 | 按硬件 ID 自动匹配 | 通过 | 日志输出两块屏的 `hw-...` 键；硬件 section 优先级高于 legacy section |
 | 陌生显示器默认停用 | 通过 | 只有 `primary`/数字/设备名 section、没有 `hw-` section 的显示器不会创建 scene；日志记录“has no hardware profile; disabled by default” |
 | 办公室/家里跨地点自动应用 | 机制就绪，未实机 | 按 monitor DeviceID 记忆；未在两个地点实际插拔验证 |
@@ -486,7 +488,7 @@ python .\tools\make-icon.py
 12. **性能数字依赖机器、素材和屏数**：本机是 Intel Arc 核显 + 2880×1800；其他分辨率/独显/CPU 会有差异。
 13. **按硬件 ID 记忆，不是按地点**：显示器身份来自 DeviceID；更换接口/扩展坞或系统把同型号屏识别成同一 ID 时，可能被当作新设备或共用配置。同一块屏在办公室和家里会沿用同一份设置；要“同屏不同地点不同内容”需要额外布局功能。未配置的屏默认停用，不会自动播放；在菜单里启用后才写入 `[monitor:hw-...]` 并显示默认视频。
 14. **菜单只覆盖常用项**：每屏的启用、选择视频、fill 在菜单里；暂停策略等高级项仍在 INI 中。
-15. **自动转码依赖 ffmpeg**：确认转换后程序才调用 ffmpeg，把视频转为 H.264 High、8-bit 4:2:0、CFR、无音轨的 MP4；输出为源文件同目录的 `<原文件名>-h264.mp4`（目录不可写时用程序目录的 `media\converted\`），不会修改原文件。需要本机有 ffmpeg（程序目录或 `PATH`）；没有 ffmpeg 或转换失败时不会应用该视频，当前壁纸保持不变。检测基于源视频流的 codec/profile；无法读取时也可以尝试转换。长视频转换期间主窗口不播放壁纸，进度窗口可以取消。
+15. **自动转码依赖 ffmpeg**：确认转换后程序才调用 ffmpeg，把视频转为 H.264 High、8-bit 4:2:0、CFR、无音轨的 MP4；输出为源文件同目录的 `<原文件名>-h264.mp4`（目录不可写时用程序目录的 `media\converted\`），不会修改原文件。需要本机有 ffmpeg（程序目录或 `PATH`）；没有 ffmpeg 或转换失败时不会应用该视频，当前壁纸保持不变。检测基于源视频流的 codec/profile；AV1 会额外实际试解 3 帧，成功则直接播放、不转码；无法读取时也可以尝试转换。长视频转换期间主窗口不播放壁纸，进度窗口可以取消。
 
 ## 9. 文件清单
 

@@ -857,6 +857,7 @@ std::wstring PickVideoFile() {
 struct VideoProbeResult {
     bool readable = false;
     bool h264 = false;
+    bool av1 = false;
     bool compatible = false;
     HRESULT hr = S_OK;
     GUID subtype = GUID_NULL;
@@ -925,6 +926,146 @@ bool IsH264ProfileCompatible(UINT32 profile) {
            profile != eAVEncH264VProfile_444;
 }
 
+// AV1 is not part of the guaranteed Windows H.264 path. Accept it only when the installed
+// Media Foundation decoder can actually produce the D3D11-backed NV12 frames that
+// VideoPipeline reads. Without this check, machines lacking a usable AV1 decoder would skip
+// the auto-convert fallback and fail only when the scene is initialized.
+bool CanDecodeAv1ToD3D11(const std::wstring& path) {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+    HRESULT hr = D3D11CreateDevice(
+        nullptr,
+        D3D_DRIVER_TYPE_HARDWARE,
+        nullptr,
+        D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        levels,
+        2,
+        D3D11_SDK_VERSION,
+        device.GetAddressOf(),
+        &level,
+        context.GetAddressOf());
+    if (FAILED(hr)) {
+        Logf(L"AV1 decode probe: D3D11CreateDevice failed: %s", HrToString(hr).c_str());
+        return false;
+    }
+
+    UINT resetToken = 0;
+    ComPtr<IMFDXGIDeviceManager> deviceManager;
+    hr = MFCreateDXGIDeviceManager(&resetToken, deviceManager.GetAddressOf());
+    if (FAILED(hr)) {
+        Logf(L"AV1 decode probe: MFCreateDXGIDeviceManager failed: %s", HrToString(hr).c_str());
+        return false;
+    }
+    hr = deviceManager->ResetDevice(device.Get(), resetToken);
+    if (FAILED(hr)) {
+        Logf(L"AV1 decode probe: ResetDevice failed: %s", HrToString(hr).c_str());
+        return false;
+    }
+
+    ComPtr<IMFAttributes> attributes;
+    hr = MFCreateAttributes(attributes.GetAddressOf(), 3);
+    if (FAILED(hr)) {
+        Logf(L"AV1 decode probe: MFCreateAttributes failed: %s", HrToString(hr).c_str());
+        return false;
+    }
+    attributes->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, deviceManager.Get());
+    attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+    attributes->SetUINT32(MF_SOURCE_READER_DISABLE_DXVA, FALSE);
+
+    ComPtr<IMFSourceReader> reader;
+    hr = MFCreateSourceReaderFromURL(
+        path.c_str(), attributes.Get(), reader.GetAddressOf());
+    if (FAILED(hr)) {
+        Logf(L"AV1 decode probe: source reader failed: %s", HrToString(hr).c_str());
+        return false;
+    }
+    hr = reader->SetStreamSelection(
+        static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+    if (FAILED(hr)) {
+        Logf(L"AV1 decode probe: stream select (all off) failed: %s",
+             HrToString(hr).c_str());
+        return false;
+    }
+    hr = reader->SetStreamSelection(
+        static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), TRUE);
+    if (FAILED(hr)) {
+        Logf(L"AV1 decode probe: stream select (video on) failed: %s",
+             HrToString(hr).c_str());
+        return false;
+    }
+
+    ComPtr<IMFMediaType> outputType;
+    hr = MFCreateMediaType(outputType.GetAddressOf());
+    if (FAILED(hr)) {
+        Logf(L"AV1 decode probe: MFCreateMediaType failed: %s", HrToString(hr).c_str());
+        return false;
+    }
+    outputType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    outputType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+    hr = reader->SetCurrentMediaType(
+        static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, outputType.Get());
+    if (FAILED(hr)) {
+        Logf(L"AV1 decode probe: NV12 output unavailable: %s", HrToString(hr).c_str());
+        return false;
+    }
+
+    int dxgiFrames = 0;
+    for (int attempt = 0; attempt < 60 && dxgiFrames < 3; ++attempt) {
+        DWORD streamIndex = 0;
+        DWORD flags = 0;
+        LONGLONG timestamp = 0;
+        ComPtr<IMFSample> sample;
+        hr = reader->ReadSample(
+            static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM),
+            0,
+            &streamIndex,
+            &flags,
+            &timestamp,
+            sample.GetAddressOf());
+        if (FAILED(hr)) {
+            Logf(L"AV1 decode probe: ReadSample failed: %s", HrToString(hr).c_str());
+            return false;
+        }
+        if (flags & MF_SOURCE_READERF_ERROR) {
+            Logf(L"AV1 decode probe: ReadSample reported ERROR");
+            return false;
+        }
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+            break;
+        }
+        if (!sample) {
+            continue;
+        }
+        ComPtr<IMFMediaBuffer> buffer;
+        hr = sample->GetBufferByIndex(0, buffer.GetAddressOf());
+        if (FAILED(hr)) {
+            Logf(L"AV1 decode probe: sample has no buffer: %s", HrToString(hr).c_str());
+            return false;
+        }
+        ComPtr<IMFDXGIBuffer> dxgiBuffer;
+        if (FAILED(buffer.As(&dxgiBuffer))) {
+            Logf(L"AV1 decode probe: decoder returned a CPU buffer, not D3D11 NV12");
+            return false;
+        }
+        ComPtr<ID3D11Texture2D> texture;
+        hr = dxgiBuffer->GetResource(IID_PPV_ARGS(texture.GetAddressOf()));
+        if (FAILED(hr)) {
+            Logf(L"AV1 decode probe: IMFDXGIBuffer::GetResource failed: %s",
+                 HrToString(hr).c_str());
+            return false;
+        }
+        ++dxgiFrames;
+    }
+    if (dxgiFrames < 3) {
+        Logf(L"AV1 decode probe: only %d D3D11 frame(s) read", dxgiFrames);
+        return false;
+    }
+    Logf(L"AV1 decode probe: D3D11 NV12 OK (%d frames)", dxgiFrames);
+    return true;
+}
+
 VideoProbeResult ProbeVideoFile(const std::wstring& path) {
     VideoProbeResult result;
     ComPtr<IMFSourceReader> reader;
@@ -973,16 +1114,22 @@ VideoProbeResult ProbeVideoFile(const std::wstring& path) {
 
     result.h264 = result.subtype == MFVideoFormat_H264 ||
                   result.subtype == MFVideoFormat_H264_ES;
-    result.compatible = result.h264 && IsH264ProfileCompatible(result.profile);
+    result.av1 = result.subtype == MFVideoFormat_AV1;
+    if (result.h264) {
+        result.compatible = IsH264ProfileCompatible(result.profile);
+    } else if (result.av1) {
+        result.compatible = CanDecodeAv1ToD3D11(path);
+    }
 
     Logf(
-        L"Video probe: codec=%s profile=%u size=%ux%u fps=%u/%u compatible=%d",
+        L"Video probe: codec=%s profile=%u size=%ux%u fps=%u/%u av1=%d compatible=%d",
         VideoCodecName(result.subtype).c_str(),
         result.profile,
         result.width,
         result.height,
         result.fpsNum,
         result.fpsDen,
+        result.av1 ? 1 : 0,
         result.compatible ? 1 : 0);
     return result;
 }
@@ -1017,6 +1164,10 @@ std::wstring BuildVideoIssueMessage(const std::wstring& path, const VideoProbeRe
         message +=
             L"这是 H.264，但不是推荐的 8-bit 4:2:0（High 10 / 4:2:2 / 4:4:4）。"
             L"\n当前管线只请求 NV12 输出，可能无法正确播放或会降级。";
+    } else if (probe.av1) {
+        message +=
+            L"这是 AV1，但本机的 Media Foundation 解码器无法输出 D3D11 NV12 帧。"
+            L"\n可能缺少或禁用了 AV1 解码器 / 硬件解码；可以安装更新 AV1 视频扩展。";
     } else {
         message +=
             L"这不是 H.264。能否播放取决于系统解码器和扩展（HEVC/AV1 等），"
@@ -1960,10 +2111,11 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             if (!probePath.empty()) {
                 const VideoProbeResult probe = ProbeVideoFile(probePath);
                 Logf(
-                    L"Probe CLI result: path=%s readable=%d h264=%d compatible=%d codec=%s profile=%u size=%ux%u fps=%u/%u",
+                    L"Probe CLI result: path=%s readable=%d h264=%d av1=%d compatible=%d codec=%s profile=%u size=%ux%u fps=%u/%u",
                     probePath.c_str(),
                     probe.readable ? 1 : 0,
                     probe.h264 ? 1 : 0,
+                    probe.av1 ? 1 : 0,
                     probe.compatible ? 1 : 0,
                     VideoCodecName(probe.subtype).c_str(),
                     probe.profile,
